@@ -10,6 +10,5 @@
     "token_env": "BOSS_TRACKER_TOKEN",
     "assignee": "Your Name"
   },
-  "ledger": "ledger.md",
-  "wake": false
+  "ledger": "ledger.md"
 }
