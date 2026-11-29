@@ -362,6 +362,17 @@ class SendLogsFirst(ManualHome):
         self.assertEqual(self.manual(), [])
         self.assertNotIn("mode", self.status())
 
+    def test_agent_reads_the_prompt_from_file_or_prompt_file(self):
+        w = load_script("boss-host")
+        host = bosshost.get({}, "fake")
+        host.agent = mock.Mock(return_value="term-1")
+        path = os.path.join(self.tmp, "p.txt")
+        open(path, "w").write("review the retry loop")
+        with mock.patch.object(w.bosshost, "get", lambda *a: host), mock.patch("sys.stdout"):
+            for flag in ("--file", "--prompt-file"):
+                self.assertEqual(w.main(["agent", WS, flag, path]), 0)
+        self.assertEqual([c.args[1] for c in host.agent.call_args_list], ["review the retry loop"] * 2)
+
     def test_a_failed_agent_start_takes_its_msg_back_and_needs_a_prompt(self):
         w = load_script("boss-host")
         host = bosshost.get({}, "fake")

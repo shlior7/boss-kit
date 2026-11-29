@@ -11,7 +11,7 @@
   boss-host send ID (--text T | --file F) [--terminal T]   message a worker; logs it as the worker's `msg` event first
                                              (its prompt hook tells the boss's prompts from the user's by that text), and
                                              takes the event back when the send fails
-  boss-host agent ID (--prompt-file F | --text T) [--model M] [--agent claude]
+  boss-host agent ID (--file F | --prompt-file F | --text T) [--model M] [--agent claude]
                                              start another agent session in an existing worker (an independent review, research, a
                                              check); logs the prompt as that worker's `msg` event first, as `send` does, so its
                                              prompt hook counts it as the boss's and never as the user typing (WORKER MANUAL);
@@ -277,10 +277,10 @@ def main(argv):
             bosskit.send_logged(ctx, wid, text, lambda: host.send(wid, text, term))
         elif cmd == "agent" and args:
             wid = args.pop(0)
-            f, text, model, kind = flag(args, "--prompt-file"), flag(args, "--text"), flag(args, "--model", ""), flag(args, "--agent", "claude")
+            f, text, model, kind = flag(args, "--prompt-file") or flag(args, "--file"), flag(args, "--text"), flag(args, "--model", ""), flag(args, "--agent", "claude")
             text = bosskit._read(f) if f else text
             if not text:
-                sys.exit("boss-host agent: needs --prompt-file or --text")
+                sys.exit("boss-host agent: needs --file (or --prompt-file) or --text")
             got = []
             bosskit.send_logged(ctx, wid, text, lambda: got.append(host.agent(wid, text, model, kind)))
             print(f"session {got[0]}")
