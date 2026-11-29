@@ -528,6 +528,7 @@ export const register: Register = on => {
 
         {section('workers', `${active} active · ${items.length - active} idle`)}
         {items.map((it, i) => row(it, i < 9 ? i + 1 : undefined))}
+        {(d.workersHidden ?? 0) > 0 && text(`+${d.workersHidden} more`, true)}
         {stale.length > 0 && (
           <Box flexDirection="row" flexWrap="wrap">
             {text(`${stale.length} idle ${STALE_PR_DAYS}d+ `, true)}

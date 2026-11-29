@@ -1341,6 +1341,47 @@ class Folders(Home):
         self.assertEqual((b["tasks"], b["notes"]), (None, []))
 
 
+class DeckCap(Home):
+    """Config's deck_max_workers caps the worker rows: a running session or an open PR is kept before an idle one, then the newest."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["BOSS_PROJECT"] = "widgets"
+        json.dump({"repo": "acme/widgets", "me": "octocat"}, open(os.path.join(self.home, "widgets", "config.json"), "w"))
+        self.tools = stub_tools(self.tmp, self.fixdir)
+        open(os.path.join(self.wt, "CLAUDE.local.md"), "w").write("# Boss workspace\n")
+        ids = [f"{n:08x}-0000-4000-8000-000000000000" for n in range(1, 11)]
+        # Ten workers, w1 the newest; only the two oldest (w9, w10) have a running session.
+        rows = "".join(f"| 2026-01-{20 - n:02d} | fix-{n}: w{n} | {ids[n - 1][:8]} | mid | DISPATCHED |\n" for n in range(1, 11))
+        open(os.path.join(self.home, "widgets", "ledger.md"), "w").write(
+            "## Dispatches 2026-01-20\n\n| Date | Task | Workspace | Model | Status |\n|---|---|---|---|---|\n" + rows)
+        live = [{"id": "t", "agent": {"state": "idle"}}]
+        json.dump({"workspaces": [{"id": i, "name": f"w{n}", "branch": f"fix/{n}", "terminals": live if n in (9, 10) else []}
+                                  for n, i in enumerate(ids, 1)]}, open(os.path.join(self.fixdir, "snapshot.json"), "w"))
+        json.dump([{"id": i, "tags": "", "worktreePath": ""} for i in ids], open(os.path.join(self.fixdir, "list.json"), "w"))
+        json.dump([], open(os.path.join(self.fixdir, "prs.json"), "w"))
+
+    def names(self):
+        d = deck_json(self.wt, self.tools)
+        return sorted(w["name"] for w in d["workers"]), d["workersHidden"]
+
+    def test_ten_workers_over_a_cap_of_eight_keep_the_two_with_sessions_and_hide_two(self):
+        json.dump({"deck_max_workers": 8}, open(os.path.join(self.home, "config.json"), "w"))
+        names, hidden = self.names()
+        # the two oldest rows keep their place because their sessions run; the newest idle ones fill the rest
+        self.assertEqual((names, hidden), (sorted(["w9", "w10", "w1", "w2", "w3", "w4", "w5", "w6"]), 2))
+
+    def test_the_config_value_changes_the_cap(self):
+        json.dump({"deck_max_workers": 3}, open(os.path.join(self.home, "config.json"), "w"))
+        self.assertEqual(self.names()[1], 7)
+        json.dump({"deck_max_workers": 10}, open(os.path.join(self.home, "config.json"), "w"))
+        self.assertEqual(self.names(), (sorted(f"w{n}" for n in range(1, 11)), 0))
+
+    def test_the_default_cap_is_twelve(self):
+        self.assertEqual(bosskit.DEFAULTS["deck_max_workers"], 12)
+        self.assertEqual(self.names()[1], 0)
+
+
 class BossSessions(Home):
     """A boss's own workspace is never a worker; its other agent terminals are rows of its BOSSES entry."""
 

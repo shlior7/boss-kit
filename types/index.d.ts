@@ -119,6 +119,8 @@ export type Deck = {
   pagesTo?: string
   attention: Attention[]
   workers: Worker[]
+  /** workers past config's deck_max_workers, left out of `workers` (the pane says "+N more") */
+  workersHidden?: number
   watchers: Watcher[]
   prs: Pr[]
   board: Board
