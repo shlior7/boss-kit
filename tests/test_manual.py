@@ -1,4 +1,4 @@
-"""Manual mode: the user works by hand in a worker's session; the boss knows, steers by note, and its watcher waits.
+"""Manual mode: the user works by hand in a worker's session; the boss is told and keeps managing, and its watcher waits.
 
 Run: python3 -m unittest discover -s tests
 """
@@ -83,6 +83,20 @@ class PromptHook(ManualHome):
         self.prompt("why does the retry loop spin on a 500?", 1100)
         self.assertEqual(self.manual(), [(1100, "why does the retry loop spin on a 500?")])
         self.assertEqual(self.status()["mode"], "manual")
+
+    def test_a_boss_message_that_arrives_as_a_paste_is_still_the_boss(self):
+        self.dispatch()
+        text = "Boss verified PR #58 and found two nits:\n- rename the helper\n- add a test"
+        logged = " ".join(text.split())  # boss-host send logs the text normalized
+        self.ev(1000, "msg", logged)
+        self.prompt('<\\pasted_content id="243b">\n' + text + "\n</\\pasted_content>", 1001)  # as the hook saw it live
+        self.assertEqual(self.manual(), [])
+        self.assertNotIn("mode", self.status())
+        self.ev(1100, "msg", logged)
+        self.prompt('<pasted_content id="243b">' + text + "</pasted_content>", 1101)  # without the backslash
+        self.assertEqual(self.manual(), [])
+        self.prompt('<pasted_content id="9f">\nthe stack trace I am looking at\nat retry.py:42\n</pasted_content>', 1200)
+        self.assertEqual(self.manual(), [(1200, "the stack trace I am looking at at retry.py:42")])  # a real user paste is the user
 
     def test_a_harness_prompt_is_neither_the_user_nor_the_boss(self):
         self.dispatch()
@@ -430,9 +444,9 @@ class DeckStage(unittest.TestCase):
     def stage(self, *evs, ledger="DISPATCHED", state="idle"):
         return self.deck.stage(state, ledger, None, [{"at": a, "stage": s, "note": ""} for a, s in evs], 0)
 
-    def test_the_newest_manual_event_is_the_manual_stage(self):
-        self.assertEqual(self.stage((100, "sent"), (200, "manual")), "manual")
-        self.assertEqual(self.stage((100, "sent"), (200, "manual"), state="working"), "manual")
+    def test_a_manual_event_is_no_lane_the_worker_keeps_its_normal_stage(self):
+        self.assertEqual(self.stage((100, "sent"), (200, "manual")), "working")
+        self.assertEqual(self.stage((100, "sent"), (200, "manual"), state="working"), "working")
         self.assertEqual(self.stage((100, "sent"), (200, "manual"), (300, "msg")), "working")
         self.assertEqual(self.stage((100, "sent"), (200, "manual"), (300, "DONE")), "checking")
         self.assertEqual(self.stage((200, "manual"), (300, "sent")), "working")  # a manual burst before this dispatch

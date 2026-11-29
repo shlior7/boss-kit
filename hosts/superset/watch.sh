@@ -139,7 +139,7 @@ for i in $(seq 1 "${BOSS_WATCH_POLLS:-540}"); do
   fi
   m=$("$EV" --manual "$W" 2>/dev/null); man=0
   case "$m" in
-    new*) echo "WORKER MANUAL (the user is working in it by hand: ${m#new }; read its .boss-worker/notes.md and screen, steer only with boss-host note, re-arm the watcher)"; exit 0;;
+    new*) echo "WORKER MANUAL (the user is working in it by hand: ${m#new }; read its .boss-worker/notes.md and screen, keep managing it (send once it is idle), re-arm the watcher)"; exit 0;;
     on) man=1;;
   esac
   st=$("$S" snapshot --host "$H" --json 2>/dev/null | jq -r --arg t "$T" '.. | objects | select(.terminalId? == $t or .id? == $t) | .agent.state // empty' | head -1)
