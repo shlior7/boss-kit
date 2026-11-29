@@ -27,7 +27,7 @@ whose newest ledger row names another boss (ask it with boss-mail);
                                              does not answer (a failed read is never a gone worker), and logs the stage. A
                                              `manual` event (the user typed in the worker's session) wakes it once per
                                              burst (bosskit.manual_wake records the wake in the boss's cache, for every
-                                             watcher); while the newest event is `manual`, idle never fires.
+                                             watcher); idle fires as for any worker.
                                              --task ID: an envelope whose task: is another id never fires (pass the dispatched task).
                                              --session SID: a plugin watcher that reads a transcript reads that Claude session's
                                              (the host commands say where the id comes from).
@@ -137,7 +137,6 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
         if word == "new":
             out(manual_note(e))
             return 0
-        manual = word == "on"
         w = host.worker(wid)
         if w is None:  # the host did not answer: not gone
             unread += 1
@@ -154,7 +153,7 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
             ev("BLOCKED", "waiting on input")
             out("AGENT BLOCKED ON INPUT (a permission prompt or a question: boss-host open " + wid + ")")
             return 0
-        idle = idle + 1 if state == "idle" and not manual else 0  # the user's own session: idle is theirs
+        idle = idle + 1 if state == "idle" else 0
         if idle >= IDLE_POLLS:
             out("AGENT IDLE WITHOUT ENVELOPE (check the worker and its PR)")
             return 0

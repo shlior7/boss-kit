@@ -377,7 +377,7 @@ class SendLogsFirst(ManualHome):
 
 
 class WatchManual(ManualHome):
-    """boss-host watch: one wake per manual burst, no idle fire while the newest event is manual, envelope/blocked still fire."""
+    """boss-host watch: one wake per manual burst, idle fires as for any worker, envelope/blocked still fire."""
 
     def setUp(self):
         super().setUp()
@@ -407,8 +407,8 @@ class WatchManual(ManualHome):
         got = self.run_watch(["working"] * 20, lambda i: i == 2 and bosskit.add_event(self.mine, WS, "manual", "why does it spin?", now=200))
         self.assertTrue(got.startswith("WORKER MANUAL"), got)
         self.assertIn("why does it spin?", got)
-        # re-armed: the same burst never fires again, and an idle user session is not "idle without envelope"
-        self.assertEqual(self.run_watch(["idle"] * 20), "TIMEOUT")
+        # re-armed: the same burst never fires WORKER MANUAL again, and an idle manual worker is nudged like any other
+        self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_a_burst_at_the_baselines_second_or_before_the_watcher_started_still_wakes(self):
         bosskit.add_event(self.mine, WS, "sent", "fix-42", now=100)
@@ -417,7 +417,7 @@ class WatchManual(ManualHome):
         bosskit.add_event(self.mine, WS, "msg", "status?", now=200)
         bosskit.add_event(self.mine, WS, "manual", "landed while the boss re-armed", now=300)
         self.assertTrue(self.run_watch(["working"] * 20).startswith("WORKER MANUAL"))
-        self.assertEqual(self.run_watch(["idle"] * 20), "TIMEOUT")
+        self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_blocked_gone_and_idle_after_the_burst_still_fire(self):
         bosskit.add_event(self.mine, WS, "manual", "dig in", now=200)
@@ -426,7 +426,7 @@ class WatchManual(ManualHome):
         bosskit.add_event(self.mine, WS, "manual", "dig in", now=300)
         bosskit.manual_wake(self.ctx, WS)
         self.assertTrue(self.run_watch(["gone"]).startswith("WORKER GONE"))
-        bosskit.add_event(self.mine, WS, "msg", "status?", now=400)  # the boss spoke since: idle counts again
+        bosskit.add_event(self.mine, WS, "msg", "status?", now=400)  # the boss spoke since
         self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_boss_event_manual_says_new_once_then_on(self):

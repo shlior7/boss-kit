@@ -137,9 +137,9 @@ fires "an old envelope in the transcript never fires" "TIMEOUT" 5 "$w/working" "
 sed 's/ · 2 shells//' "$w/tall" > "$w/noshell"
 fires "idle on a screen whose only change is the status-line clock" "AGENT IDLE WITHOUT ENVELOPE" 20 "$w/noshell" "$w/noshell"
 # Manual mode (EVENTS: what boss-event --manual says before, then from the 3rd read; bosskit.manual_wake decides it):
-# "on" (a burst a watcher already woke the boss for) pauses the idle fallback; "new" fires once.
+# "on" (a burst a watcher already woke the boss for) leaves the idle fallback as it is; "new" fires once.
 EVENTS="on
-on" fires "the user's own session, idle: no idle fire while the newest event is manual" "TIMEOUT" 20 "$w/noshell" "$w/noshell"
+on" fires "a manual burst the boss was already woken for: idle still fires" "AGENT IDLE WITHOUT ENVELOPE" 20 "$w/noshell" "$w/noshell"
 EVENTS="
 new dig in" fires "a new manual burst wakes the boss once" "WORKER MANUAL (the user is working in it by hand: dig in; read its .boss-worker/notes.md and screen, keep managing it (send once it is idle), re-arm the watcher)" 20 "$w/noshell" "$w/noshell"
 # A permission or security prompt the host does not report as blocked (snapshot says idle; 5 polls, under the idle fallback's 9)

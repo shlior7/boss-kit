@@ -31,8 +31,8 @@
 # Idle fallback (for a worker that asks in plain text): 9 idle polls (3 min) with an unchanged screen (digits ignored: a status-line clock ticks every minute), 135 (45 min) while the bottom lines show a background shell or monitor ("1 shell": a worker waiting on its own yarn verify:pr, 10-30 min under load); envelopes fire at once, so a long fallback costs nothing.
 # Manual mode: when the user types in the worker's own session, its prompt hook logs a `manual` event. `boss-event --manual`
 # says "new" the first time any watcher asks about that event (recorded in the boss's cache: one wake per burst, also for a
-# burst that landed before this watcher started), which fires "WORKER MANUAL"; while it says "on" the idle fallback never
-# fires (an envelope, blocked or a gone terminal still do).
+# burst that landed before this watcher started), which fires "WORKER MANUAL" once; a manual burst changes nothing else: the idle fallback
+# fires as for any worker (the boss manages it too).
 # On a fire it logs the stage to the boss's events.jsonl through bin/boss-event (DONE, BLOCKED, PR READY or merged), for the boss-deck stages.
 # Env: BOSS_HOST (default: first host), BOSS_HOST_CLI (default: superset); boss-host sets both to what the adapter resolved.
 # Poll 20 s, timeout 3 h (BOSS_WATCH_POLL_S, BOSS_WATCH_POLLS: 540). Needs the superset CLI, jq (gh for <branch>).
@@ -137,15 +137,14 @@ for i in $(seq 1 "${BOSS_WATCH_POLLS:-540}"); do
         echo "PR READY #$new"; echo "$txt" | tail -30 | sed 's/││.*$//'; exit 0; }
     fi
   fi
-  m=$("$EV" --manual "$W" 2>/dev/null); man=0
+  m=$("$EV" --manual "$W" 2>/dev/null)
   case "$m" in
     new*) echo "WORKER MANUAL (the user is working in it by hand: ${m#new }; read its .boss-worker/notes.md and screen, keep managing it (send once it is idle), re-arm the watcher)"; exit 0;;
-    on) man=1;;
   esac
   st=$("$S" snapshot --host "$H" --json 2>/dev/null | jq -r --arg t "$T" '.. | objects | select(.terminalId? == $t or .id? == $t) | .agent.state // empty' | head -1)
   if [ "$st" = blocked ] || echo "$txt" | asks; then ev BLOCKED "blocked on input"; echo "AGENT BLOCKED ON INPUT"; echo "$txt" | tail -30 | sed 's/││.*$//'; exit 0; fi
   h=$(echo "$txt" | tail -25 | tr -d 0-9 | cksum)
-  if [ "$st" = idle ] && [ "$h" = "$lasth" ] && [ "$man" = 0 ]; then idle=$((idle+1)); else idle=0; fi
+  if [ "$st" = idle ] && [ "$h" = "$lasth" ]; then idle=$((idle+1)); else idle=0; fi
   lasth=$h
   need=9; echo "$txt" | tail -12 | grep -qE "[0-9]+ (shells?|monitors?)|Monitor event" && need=135
   if [ "$idle" -ge "$need" ]; then echo "AGENT IDLE WITHOUT ENVELOPE"; echo "$txt" | tail -40 | sed 's/││.*$//'; exit 0; fi
