@@ -50,6 +50,14 @@ class Superset(unittest.TestCase):
         self.assertEqual(h.archive_cmd("w1"), "superset workspaces archive w1 --local")
         self.assertEqual(bosshost.get({"hosts": {"superset": {"host_id": "h2"}}}, "superset").host_id(), "h2")
 
+    def test_agent_runs_agents_create_in_the_workspace_and_returns_the_session_id(self):
+        h = self.host({"host_id": "h1"}, {"agents create": json.dumps({"sessionId": "term-1"})})
+        self.assertEqual(h.agent("w1", "review it", "opus"), "term-1")
+        self.assertEqual(self.logged(), ["superset agents create --workspace w1 --agent claude --prompt review it --json --model opus"])
+        h = self.host({"host_id": "h1"}, {"agents create": "{}"})
+        with self.assertRaises(bosshost.Unsupported):
+            h.agent("w1", "review it")
+
     def test_worktree_comes_from_the_workspaces_list_not_the_snapshot(self):
         h = self.host({"host_id": "h1"}, {
             "snapshot": json.dumps({"workspaces": [{"id": "w1", "name": "cart", "terminals": []}]}),  # no worktree path in it

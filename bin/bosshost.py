@@ -222,6 +222,14 @@ class Host:
     def send(self, wid, text, terminal=None):
         self._no("sending a message")
 
+    def agent(self, wid, prompt, model="", agent="claude"):
+        """Start another agent session in the existing worker *wid* with *prompt*; returns the host's id for the session."""
+        self._no("starting an agent session in a worker")
+
+    def claude_session(self, wid, session, wait=0):
+        """The Claude Code session id of the session *agent* returned, '' when it is not found (within *wait* seconds)."""
+        return ""
+
     def rename(self, wid, name):
         self._no("renaming")
 
