@@ -1,4 +1,4 @@
-"""Manual mode: the user works by hand in a worker's session; the boss knows, steers by note, and its watcher waits.
+"""Manual mode: the user works by hand in a worker's session; the boss is told and keeps managing, and its watcher waits.
 
 Run: python3 -m unittest discover -s tests
 """
@@ -83,6 +83,20 @@ class PromptHook(ManualHome):
         self.prompt("why does the retry loop spin on a 500?", 1100)
         self.assertEqual(self.manual(), [(1100, "why does the retry loop spin on a 500?")])
         self.assertEqual(self.status()["mode"], "manual")
+
+    def test_a_boss_message_that_arrives_as_a_paste_is_still_the_boss(self):
+        self.dispatch()
+        text = "Boss verified PR #58 and found two nits:\n- rename the helper\n- add a test"
+        logged = " ".join(text.split())  # boss-host send logs the text normalized
+        self.ev(1000, "msg", logged)
+        self.prompt('<\\pasted_content id="243b">\n' + text + "\n</\\pasted_content>", 1001)  # as the hook saw it live
+        self.assertEqual(self.manual(), [])
+        self.assertNotIn("mode", self.status())
+        self.ev(1100, "msg", logged)
+        self.prompt('<pasted_content id="243b">' + text + "</pasted_content>", 1101)  # without the backslash
+        self.assertEqual(self.manual(), [])
+        self.prompt('<pasted_content id="9f">\nthe stack trace I am looking at\nat retry.py:42\n</pasted_content>', 1200)
+        self.assertEqual(self.manual(), [(1200, "the stack trace I am looking at at retry.py:42")])  # a real user paste is the user
 
     def test_a_harness_prompt_is_neither_the_user_nor_the_boss(self):
         self.dispatch()
@@ -363,7 +377,7 @@ class SendLogsFirst(ManualHome):
 
 
 class WatchManual(ManualHome):
-    """boss-host watch: one wake per manual burst, no idle fire while the newest event is manual, envelope/blocked still fire."""
+    """boss-host watch: one wake per manual burst, idle fires as for any worker, envelope/blocked still fire."""
 
     def setUp(self):
         super().setUp()
@@ -393,8 +407,8 @@ class WatchManual(ManualHome):
         got = self.run_watch(["working"] * 20, lambda i: i == 2 and bosskit.add_event(self.mine, WS, "manual", "why does it spin?", now=200))
         self.assertTrue(got.startswith("WORKER MANUAL"), got)
         self.assertIn("why does it spin?", got)
-        # re-armed: the same burst never fires again, and an idle user session is not "idle without envelope"
-        self.assertEqual(self.run_watch(["idle"] * 20), "TIMEOUT")
+        # re-armed: the same burst never fires WORKER MANUAL again, and an idle manual worker is nudged like any other
+        self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_a_burst_at_the_baselines_second_or_before_the_watcher_started_still_wakes(self):
         bosskit.add_event(self.mine, WS, "sent", "fix-42", now=100)
@@ -403,7 +417,7 @@ class WatchManual(ManualHome):
         bosskit.add_event(self.mine, WS, "msg", "status?", now=200)
         bosskit.add_event(self.mine, WS, "manual", "landed while the boss re-armed", now=300)
         self.assertTrue(self.run_watch(["working"] * 20).startswith("WORKER MANUAL"))
-        self.assertEqual(self.run_watch(["idle"] * 20), "TIMEOUT")
+        self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_blocked_gone_and_idle_after_the_burst_still_fire(self):
         bosskit.add_event(self.mine, WS, "manual", "dig in", now=200)
@@ -412,7 +426,7 @@ class WatchManual(ManualHome):
         bosskit.add_event(self.mine, WS, "manual", "dig in", now=300)
         bosskit.manual_wake(self.ctx, WS)
         self.assertTrue(self.run_watch(["gone"]).startswith("WORKER GONE"))
-        bosskit.add_event(self.mine, WS, "msg", "status?", now=400)  # the boss spoke since: idle counts again
+        bosskit.add_event(self.mine, WS, "msg", "status?", now=400)  # the boss spoke since
         self.assertTrue(self.run_watch(["idle"] * 20).startswith("AGENT IDLE WITHOUT ENVELOPE"))
 
     def test_boss_event_manual_says_new_once_then_on(self):
@@ -430,9 +444,9 @@ class DeckStage(unittest.TestCase):
     def stage(self, *evs, ledger="DISPATCHED", state="idle"):
         return self.deck.stage(state, ledger, None, [{"at": a, "stage": s, "note": ""} for a, s in evs], 0)
 
-    def test_the_newest_manual_event_is_the_manual_stage(self):
-        self.assertEqual(self.stage((100, "sent"), (200, "manual")), "manual")
-        self.assertEqual(self.stage((100, "sent"), (200, "manual"), state="working"), "manual")
+    def test_a_manual_event_is_no_lane_the_worker_keeps_its_normal_stage(self):
+        self.assertEqual(self.stage((100, "sent"), (200, "manual")), "working")
+        self.assertEqual(self.stage((100, "sent"), (200, "manual"), state="working"), "working")
         self.assertEqual(self.stage((100, "sent"), (200, "manual"), (300, "msg")), "working")
         self.assertEqual(self.stage((100, "sent"), (200, "manual"), (300, "DONE")), "checking")
         self.assertEqual(self.stage((200, "manual"), (300, "sent")), "working")  # a manual burst before this dispatch
