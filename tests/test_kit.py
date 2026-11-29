@@ -101,6 +101,11 @@ class Resolution(Home):
 
 
 class Init(Home):
+    def test_a_scaffolded_project_resolves_wake_on(self):
+        r = subprocess.run([os.path.join(BIN, "boss-init"), "fresh", "--repo", "acme/fresh"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(bosskit.merged(bosskit.config_layers(self.home, "fresh"))["wake"], True)
+
     def test_a_flag_in_the_name_slot_scaffolds_nothing(self):
         init = os.path.join(BIN, "boss-init")
         out = subprocess.run([init, "--help"], capture_output=True, text=True)
@@ -2469,6 +2474,20 @@ class KitUpdate(Home):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("could not fetch origin", r.stdout)
         self.assertIn("would install: claude plugin install boss@boss-kit", r.stdout)
+
+    def test_a_failed_save_of_the_new_mail_retires_nothing(self):
+        mod = load_script("boss-kit-update")
+        mod.notify(self.home, "first", "log", now=time.time() - 60)
+        real = bosskit.save_json
+
+        def boom(path, data, *a, **k):
+            if data.get("subject") == "second":
+                raise OSError("disk full")
+            return real(path, data, *a, **k)
+        with mock.patch.object(bosskit, "save_json", boom), self.assertRaises(OSError):
+            mod.notify(self.home, "second", "log")
+        (m,) = self.inbox("widgets", "live-a")  # the first is still pending: a notice exists
+        self.assertEqual(m["subject"], "first")
 
     def test_a_second_kit_update_mail_replaces_the_first_unread_one(self):
         mod = load_script("boss-kit-update")

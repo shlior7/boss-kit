@@ -70,7 +70,8 @@ def verdict(inp):
 
 
 def mail_reason(cwd):
-    """The block reason for unread mail not raised before ("" if none). Kinds and senders only; records the ids it raised."""
+    """(block reason, record) for unread mail not raised before; ("", None) if none. Kinds and senders only. Call record()
+    once the block has been emitted: the ids are spent only then, so a failed write earlier never loses the notice."""
     ctx = bosskit.load(cwd, make=False)
     raised_path = os.path.join(ctx.cache, "mail-raised.json")
     try:
@@ -87,12 +88,14 @@ def mail_reason(cwd):
             if f.endswith(".json") and isinstance(m, dict) and not m.get("read_at") and m.get("id") not in raised:
                 new.append(m)
     if not new:
-        return ""
+        return "", None
     safe = lambda s, n: re.sub(r"[^A-Za-z0-9._-]", "", str(s or ""))[:n] or "?"
     who = ", ".join(f"{safe(m.get('kind'), 12)} from {safe(m.get('from_project'), 40)}" for m in new)
-    os.makedirs(ctx.cache, exist_ok=True)
-    bosskit.save_json(raised_path, sorted(raised | {m.get("id") for m in new}))
-    return f"{len(new)} unread boss mail: {who}; read it with boss-mail inbox and handle it"
+
+    def record():
+        os.makedirs(ctx.cache, exist_ok=True)
+        bosskit.save_json(raised_path, sorted(raised | {m.get("id") for m in new}))
+    return f"{len(new)} unread boss mail: {who}; read it with boss-mail inbox and handle it", record
 
 
 def blocks_file(inp):
@@ -103,7 +106,7 @@ def blocks_file(inp):
 def main():
     try:
         inp = json.load(sys.stdin)
-        why = verdict(inp)
+        why, record = verdict(inp), None
         count = blocks_file(inp)
         # consecutive blocks in this session: after MAX_BLOCKS rewrites it lets the reply through, so it can never loop
         n = int(open(count).read() or 0) if inp.get("stop_hook_active") and os.path.exists(count) else 0
@@ -111,19 +114,26 @@ def main():
             why = ""
         if not inp.get("stop_hook_active") and is_boss(inp.get("cwd") or os.getcwd()):
             try:
-                mail = mail_reason(inp.get("cwd") or os.getcwd())
+                mail, record = mail_reason(inp.get("cwd") or os.getcwd())
             except (SystemExit, Exception):  # no project here, a broken config: no mail check, never a trap
-                mail = ""
+                mail, record = "", None
             why = "\n\n".join(x for x in (why, mail) if x)
         if not why:
             if os.path.exists(count):
                 os.remove(count)
             return
-        with open(count, "w") as f:
-            f.write(str(n + 1))
     except Exception:  # a hook that crashes must never trap the session
         return
-    print(json.dumps({"decision": "block", "reason": why}))
+    try:
+        with open(count, "w") as f:
+            f.write(str(n + 1))
+    except OSError:  # the counter is a loop guard only: the block is still emitted
+        pass
+    print(json.dumps({"decision": "block", "reason": why}), flush=True)
+    try:
+        record and record()  # the mail ids are spent only after the block went out
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

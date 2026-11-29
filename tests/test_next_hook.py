@@ -134,6 +134,19 @@ class UnreadMail(NextHook):
         self.mail("20260101-000001-bbbbbb", read_at="2026-01-01T00:00:00+0000")
         self.assertIsNone(self.run_hook("Done."))
 
+    def test_a_failed_counter_write_still_blocks_and_ids_are_spent_after(self):
+        self.mail("20260101-000000-aaaaaa")
+        # the counter file path is a directory: its write raises, the block must still go out
+        sid = f"cnt{os.getpid()}"
+        d = os.path.join(tempfile.gettempdir(), f"boss-next-hook-{sid}")
+        os.makedirs(d, exist_ok=True)
+        try:
+            got = self.run_hook("Done.", session_id=sid)
+        finally:
+            os.rmdir(d)
+        self.assertEqual(got["decision"], "block")
+        self.assertIsNone(self.run_hook("Done."))  # recorded once the block was emitted
+
     def test_no_mail_or_not_a_boss_allows(self):
         self.assertIsNone(self.run_hook("Done."))
         self.mail("20260101-000000-aaaaaa")
