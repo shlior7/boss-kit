@@ -11,6 +11,12 @@
   boss-host send ID (--text T | --file F) [--terminal T]   message a worker; logs it as the worker's `msg` event first
                                              (its prompt hook tells the boss's prompts from the user's by that text), and
                                              takes the event back when the send fails
+  boss-host agent ID (--prompt-file F | --text T) [--model M] [--agent claude]
+                                             start another agent session in an existing worker (an independent review, research, a
+                                             check); logs the prompt as that worker's `msg` event first, as `send` does, so its
+                                             prompt hook counts it as the boss's and never as the user typing (WORKER MANUAL);
+                                             prints the host's session id, and once found `claude <id>` (the Claude session id):
+                                             `watch --session` takes either; takes the event back when the start fails
   boss-host note ID (--text T | --file F)    leave a worker a note, never typed into its terminal: <worktree>/.boss-worker/
                                              inbox/<ns>.md, which its next prompt gets as context (context without interrupting, e.g. for a
                                              worker the user is typing in; to make it act now, send once it is idle); the worktree is
@@ -222,12 +228,12 @@ def main(argv):
     host = bosshost.get(ctx.cfg if ctx else {}, ctx.host if ctx else None)
     dry, force = "--dry-run" in args, "--force-owner" in args
     args = [a for a in args if a not in ("--dry-run", "--force-owner")]
-    if cmd in ("send", "note", "close", "archive") and args and len(args[0]) < 8:  # a short prefix: its one full id first
+    if cmd in ("agent", "send", "note", "close", "archive") and args and len(args[0]) < 8:  # a short prefix: its one full id first
         found, _ = pick(host.workers([args[0]]), args[:1])
         if len(found) > 1:
             sys.exit(f"boss-host {cmd}: {args[0]} names {len(found)} workers on {host.name}: use its full id")
         args[0] = found[0]["id"] if found else args[0]  # none listed: the ledger check below still sees the prefix
-    if ctx and not force and cmd in ("send", "note", "close", "archive") and args:
+    if ctx and not force and cmd in ("agent", "send", "note", "close", "archive") and args:
         check_owner(ctx, args[0])
     try:
         if cmd == "plugins":
@@ -269,6 +275,18 @@ def main(argv):
             if not text:
                 sys.exit("boss-host send: needs --text or --file")
             bosskit.send_logged(ctx, wid, text, lambda: host.send(wid, text, term))
+        elif cmd == "agent" and args:
+            wid = args.pop(0)
+            f, text, model, kind = flag(args, "--prompt-file"), flag(args, "--text"), flag(args, "--model", ""), flag(args, "--agent", "claude")
+            text = bosskit._read(f) if f else text
+            if not text:
+                sys.exit("boss-host agent: needs --prompt-file or --text")
+            got = []
+            bosskit.send_logged(ctx, wid, text, lambda: got.append(host.agent(wid, text, model, kind)))
+            print(f"session {got[0]}")
+            claude = host.claude_session(wid, got[0], 15)
+            if claude:
+                print(f"claude {claude}")
         elif cmd == "note" and args:
             wid = args.pop(0)
             f, text = flag(args, "--file"), flag(args, "--text")

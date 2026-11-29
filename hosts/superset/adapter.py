@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 import bosshost
 from bosshost import _json, run
@@ -104,6 +105,35 @@ class Host(bosshost.Host):
         base = [self.cli, "terminals", "send", "--workspace", ws, "--terminal", terminal or "", "--local"]
         subprocess.run(base + ["--keys", "ctrl+u"], check=True, capture_output=True)
         subprocess.run(base + ["--text", text], check=True, capture_output=True)
+
+    def agent(self, ws, prompt, model="", agent="claude"):
+        """`agents create` in the existing workspace; its sessionId (Paradev's terminal id, not Claude's)."""
+        argv = [self.cli, "agents", "create", "--workspace", ws, "--agent", agent or "claude", "--prompt", prompt, "--json"]
+        argv += ["--model", model] if model else []
+        r = subprocess.run(argv, capture_output=True, text=True, check=True)
+        d = _json(r.stdout, {})
+        sid = (d.get("sessionId") or d.get("terminalId") or "") if isinstance(d, dict) else ""
+        if not sid:
+            raise bosshost.Unsupported(f"superset: agents create printed no sessionId: {r.stdout[:200]}")
+        return sid
+
+    def claude_session(self, ws, session, wait=0):
+        """The Claude session running in terminal *session*: a live registry session (sessions/<pid>.json) in the workspace's
+        worktree whose process env names that terminal, as the watcher resolves it. '' when none (yet)."""
+        wt = self.worktree(ws)
+        reg = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions")
+        end = time.time() + wait
+        while wt:
+            for f in sorted(os.listdir(reg)) if os.path.isdir(reg) else []:
+                d = _json(bosshost.bosskit._read(os.path.join(reg, f)), {})
+                if isinstance(d, dict) and d.get("cwd") == wt and d.get("pid") and d.get("sessionId"):
+                    env = run(["ps", "-E", "-p", str(d["pid"]), "-o", "command="], timeout=5)
+                    if f"SUPERSET_TERMINAL_ID={session}" in env:
+                        return d["sessionId"]
+            if time.time() >= end:
+                break
+            time.sleep(1)
+        return ""
 
     def rename(self, ws, name):
         self.sh("workspaces", "update", ws, "--host", self.host_id(), "--name", name, timeout=20)

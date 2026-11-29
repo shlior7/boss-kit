@@ -39,6 +39,7 @@ Workers run on one **host**, a plugin; `bosskit.py show` names yours and `bosski
 - `boss-host workers [ID...]` (state, branch, worktree, folder of each), `boss-host show ID`.
 - `boss-host create --repo <owner/repo> --branch <b> --prompt-file <f> --model <m> [--effort <e>] [--name <n>] [--folder <f>] --task "<one line>"`: starts a worker, prints its id, logs `sent`.
 - `boss-host send ID --file <f>` or `--text "..."`: messages a worker and logs it for its FROM BOSS.
+- `boss-host agent ID --file <f>` or `--text "..."` [`--model <m>`]: starts another agent session in an existing worker (review, research, check), logged like `send` so it never reads as the user typing; prints the session id for `watch --session`.
 - `boss-host note ID --file <f>` or `--text "..."`: leaves a worker a note it reads on its next prompt; never typed into its terminal.
 - `boss-host rename ID NAME`, `move ID FOLDER`, `open ID`, `archive ID` (section 8 says when), `close ID TERMINAL...` and `close-dead [ID...]`.
 - `boss-host watch ID <branch>`: the watcher (section 6).
