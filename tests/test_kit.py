@@ -1363,7 +1363,7 @@ class DeckCap(Home):
 
     def names(self):
         d = deck_json(self.wt, self.tools)
-        return sorted(w["name"] for w in d["workers"]), d["workersHidden"]
+        return sorted(w["name"] for w in d["workers"]), d.get("workersHidden", 0)
 
     def test_ten_workers_over_a_cap_of_eight_keep_the_two_with_sessions_and_hide_two(self):
         json.dump({"deck_max_workers": 8}, open(os.path.join(self.home, "config.json"), "w"))
