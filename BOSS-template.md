@@ -66,7 +66,7 @@ BOSS_WORKER_BLOCKED / task / reason / needs
 - PR sweep at every turn and every report: `gh pr list --state open --json number,isDraft,mergeable,headRefName,comments`. A PR with the DONE marker, or out of draft, that the ledger has not verified gets section 7, then ready or sent back. A watcher covers only the branch it was given.
 - Stage log: run `bin/boss-event <workspace> sent "..."` for a dispatch not made with `boss-host create` or `send`; you log `checked`, `ready` and `retired`, the watcher logs the rest.
 - On fire: verify independently, update the ledger, report unprompted.
-- Manual mode: a worker whose newest event is `manual` is the user's. Never `boss-host send` into it; steer only with `boss-host note`. `WORKER MANUAL` wakes you once per burst: fold it into the plan, re-arm.
+- Manual mode: the user typed in a worker. `WORKER MANUAL` tells you once per burst; the worker stays yours. Read its screen and `notes.md` to learn what the user did, fold their decisions into the plan and never reverse them, then keep managing it as usual: `boss-host send` (only once the worker is idle, so you never type over the user's turn), verify, ask status, steer. `boss-host note` is for leaving context without interrupting. Re-arm.
 
 ### Self-improvement (every turn)
 A missed envelope or a false fire is an incident (section 0). An idle fire during a documented long wait is expected: check the screen and GitHub, then re-arm.
@@ -92,7 +92,7 @@ Playbooks: `playbooks/merge.md` (merge, close, retire, tracker); read it before 
 - Retire after a merge: leftover check of its worktree (nothing uncommitted, unpushed or unrebuildable), then `bin/boss-host archive <id>`, the ledger row ARCHIVED, `bin/boss-event <id> retired`. Anything left over: report it, don't archive.
 - **Status layover (the point of the boss).** The user must always see every workspace and session, why it exists, and whether it can go. Sweep at every status report, every DONE, after every merge and before the session ends: ask each one you own with `bin/boss-status-ask` (ask, never infer), decide each row (ARCHIVE, CLOSE TERMINAL ONLY, KEEP with why, ASK), close dead terminals (across other bosses' folders: the main boss only), consolidate two workspaces for one concern into its owner, and always show the user the table, ending `cleanup: archived N, closed M terminals, kept K (why)`. Another boss's workspace: `boss-mail` that boss, never message or close it.
   Run `boss-janitor status` at each status report.
-  A manual worker gets no status ask: read its `notes.md` and screen instead, ledger Status MANUAL.
+  A manual worker gets the same status ask once it is idle; read its `notes.md` and screen first, so the ask respects what the user decided. Ledger Status MANUAL while the user is in it.
 - Tracker: every PR body carries the tracker link; close a task Done only when all its PRs are merged; workers stay read-only on the tracker.
 - Tell me which Done tasks lack real verification evidence; check the DB or admin state before asking me to run a post-deploy step.
 

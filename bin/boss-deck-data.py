@@ -472,8 +472,6 @@ def stage(state, ledger, pr, evs, today):
     verified = ready or ledger.upper() in VERIFIED_LEDGER or (done_at and at(CHECKED_EVENTS) >= done_at)
     if ready and pr["review"] == "APPROVED" and pr["ci"] == "green":
         return "move"
-    if evs and evs[-1]["stage"].lower() == "manual" and evs[-1]["at"] >= sent:
-        return "manual"
     if (done_at and not verified) or (ready and pr["ci"] == "red"):
         return "checking"
     if state in ("working", "blocked") or not (done_at or verified):
@@ -784,10 +782,21 @@ def norm(text):
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+PASTE_OPEN = re.compile(r"^\s*<\\?pasted_content\b[^>]*>")
+PASTE_CLOSE = re.compile(r"</\\?pasted_content\b[^>]*>\s*$")
+
+
+def unpaste(prompt):
+    """A multi-line `boss-host send --file` reaches the hook as a paste, wrapped in <pasted_content id="..."> (the backslash
+    form too): the text inside is what the boss sent, so match on that."""
+    text = PASTE_OPEN.sub("", prompt or "", count=1)
+    return PASTE_CLOSE.sub("", text, count=1) if text != (prompt or "") else text
+
+
 def is_boss_prompt(prompt, evs, status, now):
     """True for a prompt the boss sent: one whose start matches a recent `msg` or `brief` event no earlier prompt matched.
     The match is recorded in *status* (`matched`), so each boss message counts once."""
-    head = norm(prompt)[:MATCH_CHARS]
+    head = norm(unpaste(prompt))[:MATCH_CHARS]
     used = {tuple(k) for k in status.get("matched") or [] if isinstance(k, list) and len(k) == 2}
     hit = next((e for e in evs if head and e["stage"].lower() in BOSS_TEXT and now - e["at"] <= MSG_TTL_S
                 and e["note"][:MATCH_CHARS] == head and (e["at"], head) not in used), None)
@@ -880,7 +889,7 @@ def prompt_hook(home, ws, prompt, now=None, term=""):
                 if bid:
                     bdir = os.path.join(pdir, "bosses", bid)
                     os.makedirs(bdir, exist_ok=True)
-                    bosskit.add_event(types.SimpleNamespace(bdir=bdir), ws, "manual", norm(prompt)[:MATCH_CHARS], now)
+                    bosskit.add_event(types.SimpleNamespace(bdir=bdir), ws, "manual", norm(unpaste(prompt))[:MATCH_CHARS], now)
             st.update(mode="manual", manual_at=now)
         if not harness:
             st["prompt_at"] = now

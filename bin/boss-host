@@ -12,8 +12,8 @@
                                              (its prompt hook tells the boss's prompts from the user's by that text), and
                                              takes the event back when the send fails
   boss-host note ID (--text T | --file F)    leave a worker a note, never typed into its terminal: <worktree>/.boss-worker/
-                                             inbox/<ns>.md, which its next prompt gets as context (the way to steer a worker
-                                             the user is working in by hand: its newest event is `manual`); the worktree is
+                                             inbox/<ns>.md, which its next prompt gets as context (context without interrupting, e.g. for a
+                                             worker the user is typing in; to make it act now, send once it is idle); the worktree is
                                              the host's (Host.worktree), as the worker's prompt hook reads it
   boss-host rename ID NAME | move ID FOLDER | open ID | archive ID | archive-cmd ID | screen ID TERMINAL
   boss-host close [--dry-run] ID TERMINAL... | close-dead [--dry-run] [ID...]
@@ -27,7 +27,7 @@ whose newest ledger row names another boss (ask it with boss-mail);
                                              does not answer (a failed read is never a gone worker), and logs the stage. A
                                              `manual` event (the user typed in the worker's session) wakes it once per
                                              burst (bosskit.manual_wake records the wake in the boss's cache, for every
-                                             watcher); while the newest event is `manual`, idle never fires.
+                                             watcher); idle fires as for any worker.
                                              --task ID: an envelope whose task: is another id never fires (pass the dispatched task).
                                              --session SID: a plugin watcher that reads a transcript reads that Claude session's
                                              (the host commands say where the id comes from).
@@ -93,7 +93,7 @@ def register_watcher(ctx, wid, term, branch):
 
 def manual_note(e):
     return (f"WORKER MANUAL (the user is working in it by hand: {e['note']}; read its .boss-worker/notes.md and screen, "
-            "steer only with boss-host note, re-arm the watcher)")
+            "keep managing it (send once it is idle), re-arm the watcher)")
 
 
 def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
@@ -137,7 +137,6 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
         if word == "new":
             out(manual_note(e))
             return 0
-        manual = word == "on"
         w = host.worker(wid)
         if w is None:  # the host did not answer: not gone
             unread += 1
@@ -154,7 +153,7 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
             ev("BLOCKED", "waiting on input")
             out("AGENT BLOCKED ON INPUT (a permission prompt or a question: boss-host open " + wid + ")")
             return 0
-        idle = idle + 1 if state == "idle" and not manual else 0  # the user's own session: idle is theirs
+        idle = idle + 1 if state == "idle" else 0
         if idle >= IDLE_POLLS:
             out("AGENT IDLE WITHOUT ENVELOPE (check the worker and its PR)")
             return 0
