@@ -54,8 +54,8 @@ import bosshost  # noqa: E402
 import bosskit  # noqa: E402
 
 PR_TTL_S = 300
+DEFAULT_MAX_WORKERS = 12  # config deck_max_workers: the worker rows the pane lists before "+N more"
 HEAD_BUDGET_S = 20  # one refresh's total time on uncached by-head lookups
-MAX_WORKERS = 8
 DONE_TODAY_ROWS = 5
 EVENT_ROWS = 8  # a workspace's newest events, for its timeline
 # Event stages, lower-cased. DONE_EVENTS: the worker finished; END_EVENTS: the work is over; CHECKED_EVENTS: the boss verified it.
@@ -483,6 +483,21 @@ def stage(state, ledger, pr, evs, today):
     if done_at and not at(END_EVENTS) and at(CHECKED_EVENTS) >= done_at:
         return "waiting"
     return "working"
+
+
+def cap_workers(workers, cap):
+    """(the workers the pane lists, how many it hides). *workers* come from lanes(): open ones newest first, then the
+    done-today rows (already limited, they take no slot). Over *cap*, an open worker with a running session, an open PR
+    or an armed watcher is kept before an idle one with none; then the newest. An armed watcher's worker always stays."""
+    try:
+        cap = max(int(cap), 1)
+    except (TypeError, ValueError):
+        cap = DEFAULT_MAX_WORKERS
+    opened = [w for w in workers if w["stage"] != "done"]
+    live = lambda w: bool(w["watched"] or w["state"] != "gone" or w.get("pr"))
+    keep = {id(w) for w in sorted(opened, key=lambda w: not live(w))[:cap]} | {id(w) for w in opened if w["watched"]}
+    shown = [w for w in workers if w["stage"] == "done" or id(w) in keep]
+    return shown, len(workers) - len(shown)
 
 
 def lanes(workers, archived, evs, today):
@@ -1006,8 +1021,6 @@ def main():
         archived = w is None and prefix not in watched
         if archived and not any(e["at"] >= today and e["stage"].lower() in END_EVENTS for e in evs.get(prefix, [])):
             continue  # archived, and not today
-        if not archived and len(workers) >= MAX_WORKERS and prefix not in watched:
-            continue
         old = seen.get(prefix, {})
         info = w or {}
         tags = info["tags"] if w else old.get("tags", [])
@@ -1031,7 +1044,9 @@ def main():
         armed = [w for w in armed if w["ws"][:8] in kept]
         pr_rows = [p for p in pr_rows if p.get("ws")]
     workers = lanes(workers, done, evs, today)
-    for w in workers:
+    everyone = workers  # the attention lines, counts and watcher staleness cover hidden workers too
+    workers, hidden = cap_workers(workers, cfg.get("deck_max_workers"))
+    for w in everyone:
         seen[w["ws"]] = {"name": w["name"], "branch": w["branch"], "prTag": w["prTag"], "tags": w["tags"]}
     bosskit.save_json(seen_path, seen)
     sessions_path = os.path.join(ctx.cache, "sessions.json")
@@ -1045,7 +1060,7 @@ def main():
                              ledger_terms(os.path.join(ctx.pdir, cfg.get("ledger", "ledger.md")), ctx.workspace[:8]) if ctx.workspace else {},
                              first_seen, time.time())
     bosskit.save_json(sessions_path, first_seen)
-    states = {w["ws"]: w["state"] for w in workers}
+    states = {w["ws"]: w["state"] for w in everyone}
     for w in armed:
         idle = states.get(w["ws"][:8]) not in ("working", None)
         w["stale"] = w["ageS"] > STALE_AGE_S or (idle and w["ageS"] > IDLE_STALE_S)
@@ -1062,8 +1077,8 @@ def main():
     except (OSError, IndexError):
         pass
     box = mail(ctx.inbox)
-    todo = attention([w for w in workers if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
-    working = sum(w["state"] == "working" for w in workers)
+    todo = attention([w for w in everyone if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
+    working = sum(w["state"] == "working" for w in everyone)
     for_you = sum(a["level"] == "act" for a in todo)
     bosskit.heartbeat(ctx, host.host_id(), {"working": working, "forYou": for_you, "terminal": own_term,
                                        "domain": bosskit.boss_domain(ctx.worktree), "next": now_line})
@@ -1073,7 +1088,7 @@ def main():
         "at": int(time.time()), "kit": kit_head(), "me": {"id": ctx.bid, "project": ctx.name}, "next": now_line, "review": review,
         "nextUnlinted": bool(now_line) and bosskit.NEXT_MARK not in now_lines,
         "pagesTo": page_provider(cfg),
-        "attention": todo, "workers": workers, "watchers": armed, "prs": pr_rows, "board": board(cfg, bosskit.tracker_snapshot(ctx)),
+        "attention": todo, "workers": workers, "workersHidden": hidden, "watchers": armed, "prs": pr_rows, "board": board(cfg, bosskit.tracker_snapshot(ctx)),
         "others": others(bosskit.registry(ctx.home), ctx.bid, workspace=ctx.workspace, wt=ctx.worktree), "mail": box,
         "bosses": bosses(bosskit.registry(ctx.home), ctx.name, ctx.bid, ctx.pdir, workspace=ctx.workspace, wt=ctx.worktree, sessions=sessions),
         "lessonsNew": lessons_new(ctx.home, ctx.bdir, "--session-start" in sys.argv),
@@ -1180,6 +1195,12 @@ if __name__ == "__main__":
         assert pr_row("acme/widgets", {"number": 3, "title": "t", "mergeable": "CONFLICTING"}, True)["conflicts"]
         assert pr_row("acme/widgets", {"number": 3, "title": "t", "mergeable": "UNKNOWN", "mergeStateStatus": "DIRTY"}, True)["conflicts"]
         assert not pr_row("acme/widgets", {"number": 3, "title": "t"}, True)["conflicts"]
+        mk = lambda n, state="gone", pr=None, watched=False, stage="working": {"name": n, "state": state, "pr": pr, "watched": watched, "stage": stage}
+        ws = [mk("a"), mk("b", pr={"num": 1}), mk("c"), mk("d", "idle"), mk("e", watched=True), mk("f")]
+        assert [(w["name"]) for w in cap_workers(ws, 3)[0]] == ["b", "d", "e"] and cap_workers(ws, 3)[1] == 3
+        assert cap_workers(ws, 1)[1] == 4 and cap_workers(ws, "x")[1] == 0  # a watched worker stays; a bad cap is the default
+        dn = [mk("x", "idle", stage="done"), mk("y", "idle", stage="done"), mk("z", "working")]  # done rows take no slot
+        assert [w["name"] for w in cap_workers(dn, 1)[0]] == ["x", "y", "z"] and cap_workers(dn, 1)[1] == 0
         print("ok")
     else:
         main()

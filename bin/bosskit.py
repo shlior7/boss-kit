@@ -96,6 +96,7 @@ DEFAULTS = {
     # sets it): {"Cleanup": "<prompt>"} changes that button's prompt, {"Mail": None} hides it, a label not in the list adds a
     # button. `bosskit.py buttons` shows the result and where each button came from.
     "deck_prompts": {},
+    "deck_max_workers": 12,     # worker rows the pane lists; the rest fold into "+N more" (a running session or an open PR first, then newest)
     "deck_worker_prompts": {},
     # What goes on GitHub; `instructions` states it in plain words (github_text). comments: the PR comments the boss and
     # its workers may post, any of COMMENT_KINDS ([] posts none); draft: workers open draft PRs; body: what the PR body
