@@ -29,7 +29,8 @@ whose newest ledger row names another boss (ask it with boss-mail);
                                              burst (bosskit.manual_wake records the wake in the boss's cache, for every
                                              watcher); idle fires as for any worker.
                                              --task ID: an envelope whose task: is another id never fires (pass the dispatched task).
-                                             --session SID: a plugin watcher that reads a transcript reads that Claude session's
+                                             --session SID: a plugin watcher that reads a transcript reads that Claude session's (a host that hands out its own agent id
+                                             maps it to that session)
                                              (the host commands say where the id comes from).
   boss-host sig < text                       the envelope a text holds, as the watcher reads it (DONE|<task>|<summary start>)
 A host that cannot do something says so and names what to do instead (exit 3).

@@ -173,6 +173,8 @@ pin(){ local t pd; t=$(mktemp -d); pd=$t/claude/projects/-work-acme-widgets; mkd
     echo '{"pid": '$$', "sessionId": "boss-sess", "cwd": "/work/acme/widgets", "startedAt": 1001000, "updatedAt": 1900000}' > "$t/claude/sessions/$([ -n "$SELF" ] && echo 3 || echo $$).json"; }
   [ -n "$LATE" ] && mv "$t/claude/sessions/2.json" "$t/late.json"
   [ -n "$NOREG" ] && rm "$t/claude/sessions/2.json"
+  # ENVPID=<terminal id>: the worker's live process carries SUPERSET_TERMINAL_ID=<id> (as a Paradev terminal's processes do); its registry pid is that process
+  local sp=; [ -n "$ENVPID" ] && { SUPERSET_TERMINAL_ID=$ENVPID python3 -c "import time; time.sleep(300)" & sp=$!; sed -i.bak "s/\"pid\": $$/\"pid\": $sp/" "$t/claude/sessions/2.json"; }
   printf '%s' "$2" > "$t/what"
   cat > "$t/cli" <<'C'
 #!/bin/bash
@@ -198,6 +200,7 @@ C
   chmod +x "$t/cli"; env_line x widgets-12 "mine" > "$t/own.line"; env_line x other-9 "not mine" > "$t/foreign.line"
   CLAUDE_SESSION_ID=${SELF:-} CLAUDE_CODE_SESSION_ID= CLAUDE_CONFIG_DIR=$t/claude BOSS_HOST=m-7 BOSS_HOST_CLI=$t/cli BOSS_BIN=$t/none BOSS_WATCH_POLL_S=0 BOSS_WATCH_POLLS=$1 "$S" w1 t1 ${@:3} > "$t/out" 2>"$t/err" & local pid=$!
   for _ in $(seq 600); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  [ -n "$sp" ] && { kill "$sp"; wait "$sp"; } 2>/dev/null
   head -1 "$t/out"; sed 's/^/stderr: /' "$t/err"; rm -rf "$t"; }
 pinned(){ local name=$1 want=$2 got; shift 2; got=$(pin "$@" | tr '\n' '|' | sed 's/|$//')
   if [ "$got" = "$want" ]; then echo "ok   $name -> $got"; else echo "FAIL $name: want '$want', got '${got:-nothing in 120 s}'"; fail=1; fi; }
@@ -226,6 +229,12 @@ BOSS=1 SELF=boss-sess pinned "the boss's own session (\$CLAUDE_SESSION_ID) is ne
 # --session <id> pins the transcript to that Claude session (superset agents create --json prints sessionId), whatever the registry says
 OLDLIVE=1 OLDSTART=1001000 pinned "--session: the named session is read, not the one started closest after the terminal" "ENVELOPE DONE|widgets-12|mine" 6 own-envelope --session own-sess
 pinned "--session: another session's envelope never fires" "TIMEOUT" 6 own-envelope --session old-sess
+# --session <Paradev agent id>: agents create's sessionId is the terminal id, not a Claude session; it resolves to the Claude session in that terminal
+# (the live one whose process env names it, even when another live session in the worktree started closer after the terminal), and says which
+OLDLIVE=1 OLDSTART=1001000 ENVPID=t1 pinned "--session <Paradev agent id>: the session whose process runs in that terminal" "ENVELOPE DONE|widgets-12|mine|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (its process runs in that terminal)" 6 own-envelope --session t1
+OLDLIVE=1 OLDSTART=1001000 ENVPID=t1 pinned "--session <Paradev agent id>: the older session's envelope never fires" "TIMEOUT|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (its process runs in that terminal)" 6 touch-old --session t1
+pinned "--session <Paradev agent id>, no process env match: the session started after that terminal, said on stderr" "ENVELOPE DONE|widgets-12|mine|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (no process with that terminal id; by start time)" 6 own-envelope --session t1
+NOREG=1 pinned "--session <Paradev agent id> with no live session: nothing is read, never the newest transcript" "TIMEOUT" 6 touch-old --session t1
 # A follow-up dispatch with the same task id: the old envelope is there at arm time and never fires; a new one does,
 # even word for word the old one (a new message: the transcript key is the message's uuid with the signature)
 OWNOLD=1 pinned "same task: the old envelope present at arm time never fires" "TIMEOUT" 6 none --task widgets-12
