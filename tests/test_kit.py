@@ -1377,6 +1377,34 @@ class DeckCap(Home):
         json.dump({"deck_max_workers": 10}, open(os.path.join(self.home, "config.json"), "w"))
         self.assertEqual(self.names(), (sorted(f"w{n}" for n in range(1, 11)), 0))
 
+    def world(self, rows):
+        """Replace the ten workers by *rows*, newest first: (n, ledger status, agent state or None for no session, merged today)."""
+        ids = {n: f"{n:08x}-0000-4000-8000-000000000000" for n, *_ in rows}
+        led = "".join(f"| 2026-01-{30 - i:02d} | fix-{n}: w{n} | {ids[n][:8]} | mid | {st} |\n" for i, (n, st, *_) in enumerate(rows))
+        with open(os.path.join(self.home, "widgets", "ledger.md"), "w") as f:
+            f.write("## Dispatches 2026-01-30\n\n| Date | Task | Workspace | Model | Status |\n|---|---|---|---|---|\n" + led)
+        with open(os.path.join(self.fixdir, "snapshot.json"), "w") as f:
+            json.dump({"workspaces": [{"id": ids[n], "name": f"w{n}", "branch": f"fix/{n}", "terminals": [{"id": "t", "agent": {"state": a}}] if a else []}
+                                      for n, _, a, _ in rows]}, f)
+        with open(os.path.join(self.fixdir, "list.json"), "w") as f:
+            json.dump([{"id": i, "tags": "", "worktreePath": ""} for i in ids.values()], f)
+        with open(os.path.join(bosskit.load(self.wt).bdir, "events.jsonl"), "w") as f:
+            f.writelines(json.dumps({"at": int(time.time()), "ws": ids[n], "stage": "merged"}) + "\n" for n, _, _, merged in rows if merged)
+
+    def test_done_today_rows_take_no_slot_from_a_working_session(self):
+        json.dump({"deck_max_workers": 1}, open(os.path.join(self.home, "config.json"), "w"))
+        # two newer workers merged today (their terminals still idle), then a working one, then an idle one with no session
+        self.world([(1, "MERGED", "idle", True), (2, "MERGED", "idle", True), (3, "DISPATCHED", "working", False), (4, "DISPATCHED", None, False)])
+        names, hidden = self.names()
+        self.assertEqual((names, hidden), (["w1", "w2", "w3"], 1))
+
+    def test_a_hidden_worker_still_raises_its_attention_line(self):
+        json.dump({"deck_max_workers": 1}, open(os.path.join(self.home, "config.json"), "w"))
+        self.world([(1, "DISPATCHED", "working", False), (2, "DISPATCHED", "blocked", False), (3, "DISPATCHED", None, False)])
+        d = deck_json(self.wt, self.tools)
+        self.assertEqual(([w["name"] for w in d["workers"]], d["workersHidden"]), (["w1"], 2))
+        self.assertEqual([a["text"] for a in d["attention"]], ["w2: blocked on fix-2", "w3: idle, fix-3 has no watcher"])
+
     def test_the_default_cap_is_twelve(self):
         self.assertEqual(bosskit.DEFAULTS["deck_max_workers"], 12)
         self.assertEqual(self.names()[1], 0)

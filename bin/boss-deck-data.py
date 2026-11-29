@@ -486,16 +486,17 @@ def stage(state, ledger, pr, evs, today):
 
 
 def cap_workers(workers, cap):
-    """(the workers the pane lists, how many it hides). *workers* come newest first. Over *cap*, a worker with a running
-    session, an open PR or an armed watcher is kept before an idle one with none; then the newest. An armed watcher's
-    worker always stays."""
+    """(the workers the pane lists, how many it hides). *workers* come from lanes(): open ones newest first, then the
+    done-today rows (already limited, they take no slot). Over *cap*, an open worker with a running session, an open PR
+    or an armed watcher is kept before an idle one with none; then the newest. An armed watcher's worker always stays."""
     try:
         cap = max(int(cap), 1)
     except (TypeError, ValueError):
         cap = DEFAULT_MAX_WORKERS
+    opened = [w for w in workers if w["stage"] != "done"]
     live = lambda w: bool(w["watched"] or w["state"] != "gone" or w.get("pr"))
-    keep = {id(w) for w in sorted(workers, key=lambda w: not live(w))[:cap]} | {id(w) for w in workers if w["watched"]}
-    shown = [w for w in workers if id(w) in keep]
+    keep = {id(w) for w in sorted(opened, key=lambda w: not live(w))[:cap]} | {id(w) for w in opened if w["watched"]}
+    shown = [w for w in workers if w["stage"] == "done" or id(w) in keep]
     return shown, len(workers) - len(shown)
 
 
@@ -1042,9 +1043,10 @@ def main():
         kept = {w["ws"] for w in workers + done}
         armed = [w for w in armed if w["ws"][:8] in kept]
         pr_rows = [p for p in pr_rows if p.get("ws")]
-    workers, hidden = cap_workers(workers, cfg.get("deck_max_workers"))
     workers = lanes(workers, done, evs, today)
-    for w in workers:
+    everyone = workers  # the attention lines, counts and watcher staleness cover hidden workers too
+    workers, hidden = cap_workers(workers, cfg.get("deck_max_workers"))
+    for w in everyone:
         seen[w["ws"]] = {"name": w["name"], "branch": w["branch"], "prTag": w["prTag"], "tags": w["tags"]}
     bosskit.save_json(seen_path, seen)
     sessions_path = os.path.join(ctx.cache, "sessions.json")
@@ -1058,7 +1060,7 @@ def main():
                              ledger_terms(os.path.join(ctx.pdir, cfg.get("ledger", "ledger.md")), ctx.workspace[:8]) if ctx.workspace else {},
                              first_seen, time.time())
     bosskit.save_json(sessions_path, first_seen)
-    states = {w["ws"]: w["state"] for w in workers}
+    states = {w["ws"]: w["state"] for w in everyone}
     for w in armed:
         idle = states.get(w["ws"][:8]) not in ("working", None)
         w["stale"] = w["ageS"] > STALE_AGE_S or (idle and w["ageS"] > IDLE_STALE_S)
@@ -1075,8 +1077,8 @@ def main():
     except (OSError, IndexError):
         pass
     box = mail(ctx.inbox)
-    todo = attention([w for w in workers if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
-    working = sum(w["state"] == "working" for w in workers)
+    todo = attention([w for w in everyone if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
+    working = sum(w["state"] == "working" for w in everyone)
     for_you = sum(a["level"] == "act" for a in todo)
     bosskit.heartbeat(ctx, host.host_id(), {"working": working, "forYou": for_you, "terminal": own_term,
                                        "domain": bosskit.boss_domain(ctx.worktree), "next": now_line})
@@ -1193,10 +1195,12 @@ if __name__ == "__main__":
         assert pr_row("acme/widgets", {"number": 3, "title": "t", "mergeable": "CONFLICTING"}, True)["conflicts"]
         assert pr_row("acme/widgets", {"number": 3, "title": "t", "mergeable": "UNKNOWN", "mergeStateStatus": "DIRTY"}, True)["conflicts"]
         assert not pr_row("acme/widgets", {"number": 3, "title": "t"}, True)["conflicts"]
-        mk = lambda n, state="gone", pr=None, watched=False: {"name": n, "state": state, "pr": pr, "watched": watched}
+        mk = lambda n, state="gone", pr=None, watched=False, stage="working": {"name": n, "state": state, "pr": pr, "watched": watched, "stage": stage}
         ws = [mk("a"), mk("b", pr={"num": 1}), mk("c"), mk("d", "idle"), mk("e", watched=True), mk("f")]
         assert [(w["name"]) for w in cap_workers(ws, 3)[0]] == ["b", "d", "e"] and cap_workers(ws, 3)[1] == 3
         assert cap_workers(ws, 1)[1] == 4 and cap_workers(ws, "x")[1] == 0  # a watched worker stays; a bad cap is the default
+        dn = [mk("x", "idle", stage="done"), mk("y", "idle", stage="done"), mk("z", "working")]  # done rows take no slot
+        assert [w["name"] for w in cap_workers(dn, 1)[0]] == ["x", "y", "z"] and cap_workers(dn, 1)[1] == 0
         print("ok")
     else:
         main()
