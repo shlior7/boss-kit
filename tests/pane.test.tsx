@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { Deck } from '../types'
@@ -212,4 +213,23 @@ test('a next line not written with bosskit.py next gets a quiet note under it', 
   const ui = await $.ui.mount({ plugin: 'boss', surface: 'terminal', component: 'Pane', requestId: 'boss-deck', props: {} as never })
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
   expect(texts.slice(texts.indexOf('go 1'), texts.indexOf('go 1') + 2)).toEqual(['go 1', 'not written with bosskit.py next'])
+})
+
+const moreLines = async ($: Parameters<TestBody>[0], on: On, deck: Deck) => {
+  mock.clock(on)
+  on('session.cwd', async () => ({ value: '/w/boss' }))
+  on('ui.open', async () => ({ value: { isPlaced: true as const } }))
+  on('process.run', async (_$, e) => (e.argv.includes('boss-host-session') ? out(SESSION) : out(deck)))
+  await asBoss($, on)
+  await $.command.run({ command: 'boss-deck', args: '' } as Parameters<typeof $.command.run>[0])
+  const ui = await $.ui.mount({ plugin: 'boss', surface: 'terminal', component: 'Pane', requestId: 'boss-deck', props: {} as never })
+  return (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').filter(t => /^\+\d+ more$/.test(t))
+}
+
+test('workers the deck left out past its cap show as one "+N more" line', async ($, on) => {
+  expect(await moreLines($, on, { ...DECK, workersHidden: 2 })).toEqual(['+2 more'])
+})
+
+test('no "+N more" line when no worker is hidden', async ($, on) => {
+  expect(await moreLines($, on, DECK)).toEqual([])
 })
