@@ -346,6 +346,44 @@ class SendLogsFirst(ManualHome):
             self.assertEqual(w.main(["send", WS, "--text", "also cover 429"]), 0)
         self.assertEqual(seen, [["msg"]])
 
+    def test_agent_logs_the_prompt_before_the_host_runs_and_the_hook_calls_it_the_boss(self):
+        self.dispatch()
+        w = load_script("boss-host")
+        host = bosshost.get({}, "fake")
+        seen = []
+        host.agent = lambda wid, text, model="", agent="claude": seen.append((self.stages(), wid, text, model, agent)) or "term-1"
+        host.claude_session = lambda wid, session, wait=0: "claude-9"
+        prompt = "Review PR #7 independently:\n  check the retry loop"
+        with mock.patch.object(w.bosshost, "get", lambda *a: host), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(w.main(["agent", WS, "--text", prompt, "--model", "opus"]), 0)
+        self.assertEqual(seen, [(["msg"], WS, prompt, "opus", "claude")])  # the msg is logged before the host runs
+        self.assertEqual(out.getvalue().split(), ["session", "term-1", "claude", "claude-9"])
+        self.prompt(prompt, 1000)  # the new session's prompt reaches the worker-side hook
+        self.assertEqual(self.manual(), [])
+        self.assertNotIn("mode", self.status())
+
+    def test_agent_reads_the_prompt_from_file_or_prompt_file(self):
+        w = load_script("boss-host")
+        host = bosshost.get({}, "fake")
+        host.agent = mock.Mock(return_value="term-1")
+        path = os.path.join(self.tmp, "p.txt")
+        open(path, "w").write("review the retry loop")
+        with mock.patch.object(w.bosshost, "get", lambda *a: host), mock.patch("sys.stdout"):
+            for flag in ("--file", "--prompt-file"):
+                self.assertEqual(w.main(["agent", WS, flag, path]), 0)
+        self.assertEqual([c.args[1] for c in host.agent.call_args_list], ["review the retry loop"] * 2)
+
+    def test_a_failed_agent_start_takes_its_msg_back_and_needs_a_prompt(self):
+        w = load_script("boss-host")
+        host = bosshost.get({}, "fake")
+        host.agent = mock.Mock(side_effect=bosshost.Unsupported("fake: no agent"))
+        bosskit.add_event(bosskit.load(), WS, "sent", "fix-42")
+        with mock.patch.object(w.bosshost, "get", lambda *a: host), mock.patch("sys.stderr"):
+            self.assertEqual(w.main(["agent", WS, "--text", "review it"]), 3)
+            with self.assertRaises(SystemExit):
+                w.main(["agent", WS])
+        self.assertEqual(self.stages(), ["sent"])
+
     def test_a_failed_send_takes_its_msg_back(self):
         w, ask = load_script("boss-host"), load_script("boss-status-ask")
         host = bosshost.get({}, "fake")
