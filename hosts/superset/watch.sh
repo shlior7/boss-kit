@@ -22,7 +22,7 @@
 # registry ($CLAUDE_CONFIG_DIR or ~/.claude, sessions/<pid>.json) at start and again on every poll that reads the transcript
 # (a pane registered first may be joined by the worker's): the live session in the worktree, the one started at or after the
 # terminal's createdAt among several, else the transcript that changed last; never the session that runs this watcher (the boss's,
-# which may share the worktree); `--session <id>` pins it to that Claude session's transcript and skips the registry; an id with no transcript is Paradev's own agent id (`agents create`'s sessionId, the terminal id): it resolves to the live session whose process env has SUPERSET_TERMINAL_ID=<id> (else the one started closest after that terminal), and one stderr line says which. The baseline is
+# which may share the worktree); `--session <id>` pins it to that Claude session's transcript and skips the registry; an id with no transcript is Paradev's own agent id (`agents create`'s sessionId, the terminal id): it resolves to the live session whose process env has SUPERSET_TERMINAL_ID=<id> (else, if none lived by then or it has not resolved yet, the one started at or after that terminal's creation; none otherwise), and one stderr line says which. The baseline is
 # "<message uuid>|<sig>", so a follow-up's envelope word for word an old one still fires. Only when none is found does it read the newest transcript of the worktree (any session's, an old
 # one's envelope can fire), and says so in one stderr line. (e) `--task <id>`: an envelope whose task: is another id never fires
 # (screen or transcript); it is skipped when the last envelope is picked, so it never touches the baseline. `watch.sh --sig [--task <id>] < screen` applies the same filter.
@@ -95,7 +95,14 @@ own(){ local c f rows pick r m pid sid
   if [ -n "$SID" ]; then   # a Paradev agent id: the live session whose process env names that terminal, else the one started closest after it
     while read -r sid _ pid; do [ -n "$sid" ] && ps -E -p "$pid" -o command= 2>/dev/null | grep -qF "SUPERSET_TERMINAL_ID=$SID" && m=$sid; done <<<"$rows"
     [ -n "${m:-}" ] && { echo "$TD/$m.jsonl"; echo "watch.sh: --session $SID is a Paradev agent id, not a Claude session; pinned Claude session $m (its process runs in that terminal)"; return 0; }; fi
-  [ -n "$rows" ] || { [ -n "$SID" ] && echo "$TD/$SID.jsonl"; return 0; }
+  if [ -n "$SID" ]; then   # no env match. Once resolved the pin is kept, whether or not its process still lives (it may exit right after its last reply).
+    [ -f "$OWN" ] && { echo "$OWN"; return 0; }
+    # Not yet resolved: only a session that started at or after the terminal (same 5 s tolerance as below) can be that terminal's; none qualifies when the
+    # terminal's createdAt is unknown or later than every session (a host restart moves it; the env match above covers a live session then). Else nothing
+    # is read: the path below never exists, so another session's transcript is never taken for it.
+    rows=$(echo "$rows" | awk -v c="${c:-0}" 'c > 0 && $2 >= c - 5000')
+    [ -n "$rows" ] || { echo "$TD/$SID.jsonl"; return 0; }; fi
+  [ -n "$rows" ] || return 0
   r=$(if [ "$(echo "$rows" | wc -l)" -gt 1 ]; then
     pick=$(echo "$rows" | awk -v c="${c:-0}" 'c > 0 && $2 >= c - 5000 { print ($2 >= c ? 0 : 1), ($2 >= c ? $2 - c : c - $2), $1 }' | sort -k1,1n -k2,2n | head -1 | cut -d' ' -f3)
     if [ -n "$pick" ]; then echo "$TD/$pick.jsonl"; echo "watch.sh: several live sessions in $WT; took the one started closest after the terminal"

@@ -174,7 +174,7 @@ pin(){ local t pd; t=$(mktemp -d); pd=$t/claude/projects/-work-acme-widgets; mkd
   [ -n "$LATE" ] && mv "$t/claude/sessions/2.json" "$t/late.json"
   [ -n "$NOREG" ] && rm "$t/claude/sessions/2.json"
   # ENVPID=<terminal id>: the worker's live process carries SUPERSET_TERMINAL_ID=<id> (as a Paradev terminal's processes do); its registry pid is that process
-  local sp=; [ -n "$ENVPID" ] && { SUPERSET_TERMINAL_ID=$ENVPID python3 -c "import time; time.sleep(300)" & sp=$!; sed -i.bak "s/\"pid\": $$/\"pid\": $sp/" "$t/claude/sessions/2.json"; }
+  local sp=; [ -n "$ENVPID" ] && { SUPERSET_TERMINAL_ID=$ENVPID python3 -c "import time; time.sleep(300)" & sp=$!; echo $sp > "$t/sp"; sed -i.bak "s/\"pid\": $$/\"pid\": $sp/" "$t/claude/sessions/2.json"; }
   printf '%s' "$2" > "$t/what"
   cat > "$t/cli" <<'C'
 #!/bin/bash
@@ -189,7 +189,8 @@ case "$1 $2" in
       own-repeat) cat "$d/own.repeat" >> "$pd/own-sess.jsonl" ;;
       own-foreign|foreign-back) cat "$d/foreign.line" >> "$pd/own-sess.jsonl" ;;
       own-then-foreign) cat "$d/own.line" "$d/foreign.line" >> "$pd/own-sess.jsonl" ;;
-      late-envelope) mv "$d/late.json" "$d/claude/sessions/2.json" ;; esac; fi
+      late-envelope) mv "$d/late.json" "$d/claude/sessions/2.json" ;;
+      exit-envelope) kill "$(cat "$d/sp")"; sleep 0.5; cat "$d/own.line" >> "$pd/own-sess.jsonl" ;; esac; fi
     if [ $n -eq 4 ]; then case $(cat "$d/what") in
       foreign-back) cp "$d/own.old" "$pd/own-sess.jsonl" ;;
       late-envelope) cat "$d/own.line" >> "$pd/own-sess.jsonl" ;; esac; fi
@@ -234,6 +235,12 @@ pinned "--session: another session's envelope never fires" "TIMEOUT" 6 own-envel
 OLDLIVE=1 OLDSTART=1001000 ENVPID=t1 pinned "--session <Paradev agent id>: the session whose process runs in that terminal" "ENVELOPE DONE|widgets-12|mine|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (its process runs in that terminal)" 6 own-envelope --session t1
 OLDLIVE=1 OLDSTART=1001000 ENVPID=t1 pinned "--session <Paradev agent id>: the older session's envelope never fires" "TIMEOUT|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (its process runs in that terminal)" 6 touch-old --session t1
 pinned "--session <Paradev agent id>, no process env match: the session started after that terminal, said on stderr" "ENVELOPE DONE|widgets-12|mine|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (no process with that terminal id; by start time)" 6 own-envelope --session t1
+# the pinned session's process exits right after its last reply: the resolved transcript is kept, so the envelope still fires
+OLDLIVE=1 OLDSTART=1001000 ENVPID=t1 pinned "--session <Paradev agent id>: the pin survives its process exiting" "ENVELOPE DONE|widgets-12|mine|stderr: watch.sh: --session t1 is a Paradev agent id, not a Claude session; pinned Claude session own-sess (its process runs in that terminal)" 6 exit-envelope --session t1
+# a session that started before the terminal is never taken for it (no createdAt later than it, or no createdAt at all): nothing is read
+CREATED=2000000000 pinned "--session <Paradev agent id>: the only live session started before the terminal is not pinned" "TIMEOUT" 6 own-envelope --session t1
+OLDLIVE=1 CREATED=2000000000 pinned "--session <Paradev agent id>: two live sessions, both before the terminal: none pinned" "TIMEOUT" 6 own-envelope --session t1
+pinned "--session <Paradev agent id> of a terminal with no createdAt: no session is pinned" "TIMEOUT" 6 own-envelope --session t7
 NOREG=1 pinned "--session <Paradev agent id> with no live session: nothing is read, never the newest transcript" "TIMEOUT" 6 touch-old --session t1
 # A follow-up dispatch with the same task id: the old envelope is there at arm time and never fires; a new one does,
 # even word for word the old one (a new message: the transcript key is the message's uuid with the signature)
