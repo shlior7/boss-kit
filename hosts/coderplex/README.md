@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | This session's id | `$CODERPLEX_SESSION_ID` (8 hex characters, what the ledger holds) |
-| Create | `sessions create --target local --repo --branch --prompt` (`--target` is required when a remote workspace is also reachable) |
+| Create | `sessions create --target local --repo --branch --prompt` on a laptop (`--target` is required when a remote workspace is also reachable); inside a Coder workspace omit `--target` (`coderplex-ctl` refuses it; detected from `status --json` `environment.kind`) |
 | Messages | `sessions send`: queues until the agent is idle and wakes a stopped one; replies arrive as a new prompt in the boss's pane |
 | Envelope | the worker sends it to the boss as a message (`coderplex-ctl sessions send <boss> --file -`), which wakes the boss; the generic `boss-host watch` checks that session's messages as the safety net and logs the stage |
 | State | `agentPhase`: `working`; `review` (its turn ended) and none read as idle; any other phase as blocked |
@@ -13,7 +13,7 @@
 | Pages | none: proof and review pages are claude.ai artifacts |
 | Closing | nothing to close: archive a finished session (`sessions archive`, never `--ttl` without the user's OK: it deletes) |
 
-Config, under `hosts.coderplex`: `target` (`local`, where new sessions go; messages reach the same daemon only), `agent` (`claude`).
+Config, under `hosts.coderplex`: `target` (`local`, where new sessions go on a laptop; ignored inside a workspace; messages reach the same daemon only), `agent` (`claude`).
 
 ## Troubleshooting
 

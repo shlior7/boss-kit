@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path[:0] = [os.path.join(KIT, "bin"), os.path.join(KIT, "tests")]
 import bosshost  # noqa: E402
+import bosskit  # noqa: E402
 from kit_testing import fake_cli  # noqa: E402
 
 
@@ -28,7 +29,10 @@ class Coderplex(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"PATH": f"{stubs}:/usr/bin:/bin"})
         p.start()
         self.addCleanup(p.stop)
-        return bosshost.get({}, "coderplex")
+        h = bosshost.get({}, "coderplex")
+        type(h).workspace = None  # the per-process environment cache starts empty in each test
+        self.addCleanup(setattr, type(h), "workspace", None)
+        return h
 
     def logged(self):
         return open(self.calls).read().splitlines() if os.path.exists(self.calls) else []
@@ -86,6 +90,46 @@ class Coderplex(unittest.TestCase):
         with self.assertRaises(bosshost.Unsupported):
             h.rename("f00d0001", "probe")
 
+
+    WORKSPACE = json.dumps({"environment": {"kind": "workspace"}, "targets": [{"name": "workspace", "ok": True}]})
+    LAPTOP = json.dumps({"environment": {"kind": "laptop"}, "targets": [{"name": "local", "ok": True}]})
+
+    def create_argv(self, status, cfg=None):
+        h = self.ctl({"status": status, "sessions create": json.dumps({"created": {"id": "f00d0002"}})})
+        if cfg:
+            h.cfg.update(cfg)
+        h.create("acme/boss-kit", "probe", "do it")
+        h.create("acme/boss-kit", "probe2", "again")
+        calls = self.logged()
+        self.assertEqual(len([c for c in calls if c == "coderplex-ctl status --json"]), 1)  # cached per process
+        return [c for c in calls if c.startswith("coderplex-ctl sessions create")]
+
+    def test_create_in_a_workspace_omits_target(self):
+        for argv in self.create_argv(self.WORKSPACE, {"target": "workspace"}):
+            self.assertNotIn("--target", argv)
+            self.assertIn("--repo boss-kit --branch probe", argv)
+
+    def test_create_on_a_laptop_passes_the_target(self):
+        self.assertTrue(all(" --target local " in a for a in self.create_argv(self.LAPTOP)))
+
+    def test_create_on_a_laptop_passes_the_configured_target(self):
+        self.assertTrue(all(" --target remote " in a for a in self.create_argv(self.LAPTOP, {"target": "remote"})))
+
+    def test_config_set_persists_a_nested_host_key_and_refuses_key_space_value(self):
+        home = os.path.join(self.tmp, "boss")
+        os.makedirs(os.path.join(home, "p"))
+        json.dump({"repo": "acme/p"}, open(os.path.join(home, "p", "config.json"), "w"))
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt)
+        with mock.patch.dict(os.environ, {"BOSS_PROJECT": "p", "BOSS_HOST": "coderplex"}):
+            bosskit.config_cmd(["set", "--level", "project", "hosts.coderplex.target=workspace", "--apply"])
+            layers = bosskit.load(make=False, resolve_host=False).layers
+            self.assertEqual(bosskit.sources(layers)["hosts.coderplex.target"], ("workspace", "project"))
+            self.assertIn("hosts.coderplex.target", bosskit.config_cmd(["show"]))
+            for bad in (["hosts.coderplex.target", "local"], []):  # was dropped silently: printed the config, set nothing
+                with self.assertRaises(SystemExit):
+                    bosskit.config_cmd(["set", "--level", "project", *bad, "--apply"])
+            self.assertEqual(bosskit.sources(bosskit.load(make=False, resolve_host=False).layers)["hosts.coderplex.target"][0], "workspace")
 
 if __name__ == "__main__":
     unittest.main()

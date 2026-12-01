@@ -3,6 +3,7 @@ A message to a session queues until its agent is idle and wakes a stopped one; a
 boss as a message, which arrives as a new prompt in the boss's pane. No screen read.
 
 Config (hosts.coderplex): target (local | remote, where new sessions go; messages reach the same daemon only), agent.
+Inside a Coder workspace there is one daemon and coderplex-ctl refuses any --target: the adapter omits it there.
 """
 import subprocess
 from datetime import datetime
@@ -13,12 +14,24 @@ from bosshost import _json, run
 
 
 class Host(bosshost.Host):
+    workspace = None  # once per process: does `coderplex-ctl status --json` say environment.kind == "workspace"
 
     def ctl(self, *args, timeout=40):
         return run(["coderplex-ctl", *args], timeout=timeout)
 
     def host_id(self):
         return self.cfg.get("target") or "local"
+
+    def in_workspace(self):
+        if Host.workspace is None:
+            st = _json(self.ctl("status", "--json", timeout=20), {})
+            env = st.get("environment") if isinstance(st, dict) else None
+            Host.workspace = isinstance(env, dict) and env.get("kind") == "workspace"
+        return Host.workspace
+
+    def target_args(self):
+        """["--target", T] on a laptop; nothing in a workspace, where coderplex-ctl refuses --target."""
+        return [] if self.in_workspace() else ["--target", self.host_id()]
 
     def _ls(self):
         d = _json(self.ctl("sessions", "ls", "--json"), {})
@@ -75,7 +88,7 @@ class Host(bosshost.Host):
         return {"id": s["id"], "worktree": (self._show(s["id"]) or {}).get("worktree") or ""} if s else None
 
     def create(self, repo, branch, prompt, model="", effort="", name="", folder=""):
-        argv = ["coderplex-ctl", "sessions", "create", "--target", self.host_id(), "--repo", repo.rsplit("/", 1)[-1],
+        argv = ["coderplex-ctl", "sessions", "create", *self.target_args(), "--repo", repo.rsplit("/", 1)[-1],
                 "--branch", branch, "--agent", self.cfg.get("agent") or "claude", "--prompt", prompt, "--json"]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
