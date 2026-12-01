@@ -1383,7 +1383,10 @@ def config_cmd(args):
         level = args[args.index("--level") + 1] if "--level" in args[:-1] else ""
         if level not in LEVELS:
             sys.exit(f"bosskit: config set needs --level {'|'.join(LEVELS)}")
-        pairs = [a for i, a in enumerate(args[1:], 1) if "=" in a and args[i - 1] != "--level"]
+        pairs = [a for i, a in enumerate(args[1:], 1) if a != "--apply" and a != "--level" and args[i - 1] != "--level"]
+        bad = [a for a in pairs if "=" not in a]  # `KEY VALUE` used to be dropped silently: nothing was set
+        if bad or not pairs:
+            sys.exit(f"bosskit: config set takes KEY=VALUE (hosts.<name>.<key>=value), got {' '.join(bad) or 'nothing'}")
         if level == "user":  # needs no project: the user layer is shared by all of them
             layers = base_layers(home())
         else:
