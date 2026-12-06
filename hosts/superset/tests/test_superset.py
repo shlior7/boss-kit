@@ -1,8 +1,10 @@
 """The superset host plugin: the commands boss-kit has always run, against a fake `superset` on PATH."""
 import json
 import os
+import re
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -117,6 +119,46 @@ class Superset(unittest.TestCase):
         self.assertEqual([slug("https://github.com/acme/widgets.git/"), slug("git@github.com:acme/widgets.git"),
                           slug("ssh://git@github.com/acme/widgets"), slug("acme/widgets"), slug("git@example.com:other.git"), slug("")],
                          ["acme/widgets"] * 4 + ["", ""])
+
+    @staticmethod
+    def listed(*pages):
+        """`pages list --json --limit` as the CLI prints it (fields trimmed, values made up)."""
+        return json.dumps({"items": [{"id": f"pg-{n}", "slug": slug, "title": title, "url": f"https://pages.example.com/page/{slug}",
+                                      "createdAt": at, "publishedAt": at, "updatedAt": at, "archivedAt": None}
+                                     for n, (slug, title, at) in enumerate(pages)], "nextCursor": None})
+
+    def test_pages_lists_its_own_workspace_newest_first_each_url_once(self):
+        h = self.host({}, {"pages list --workspace w1 ": self.listed(("before", "before run", "2026-01-01T10:00:00Z"),
+                                                                    ("after", "after run", "2026-01-02T10:00:00.000Z"),
+                                                                    ("after", "dup", "2026-01-02T10:00:00Z"))})
+        got = h.pages("w1")
+        self.assertEqual([(p["title"], p["at"]) for p in got], [("after run", 1767348000), ("before run", 1767261600)])
+        self.assertEqual(got[0]["url"], "https://pages.example.com/page/after")
+        self.assertEqual(self.logged(), ["superset pages list --workspace w1 --limit 20 --json"])  # one call, no workspace list
+        bare = self.host({}, {"pages list --workspace w9 ": json.dumps(json.loads(self.listed(("x", "bare list", "2026-01-02T10:00:00Z")))["items"])})
+        self.assertEqual([p["title"] for p in bare.pages("w9")], ["bare list"])  # the CLI prints a bare list without --limit
+
+    def test_page_proof_links_match_both_page_domains(self):
+        rxs = [re.compile(p) for label, p in bosshost.get({}, "superset").proof_links() if label == "page"]
+        hit = lambda url: any(rx.search(url) for rx in rxs)
+        self.assertTrue(hit("https://app.paradev.com/page/retry-timings-ab12cd"))  # what `pages publish` prints now
+        self.assertTrue(hit("https://app.superset.sh/page/retry-timings"))  # older links in PRs and ledgers
+        self.assertFalse(any(hit(u) for u in ("https://app.paradev.com/settings", "https://example.com/app.paradev.com/page/x",
+                                              "https://app.paradev.com.evil.example/page/x")))
+
+    def test_pages_is_none_when_the_cli_fails_and_times_out_when_it_is_too_slow(self):
+        stubs = fake_cli(self.tmp, "superset", {}, fails=("pages list",))
+        with mock.patch.dict(os.environ, {"PATH": f"{stubs}:/usr/bin:/bin"}):
+            self.assertIsNone(bosshost.get({}, "superset").pages("w1"))
+        slow = os.path.join(self.tmp, "slow")
+        os.makedirs(slow)
+        open(os.path.join(slow, "superset"), "w").write("#!/bin/sh\nexec sleep 5\n")
+        os.chmod(os.path.join(slow, "superset"), 0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{slow}:/usr/bin:/bin"}):
+            start = time.time()
+            with self.assertRaises(TimeoutError):  # a timeout, not a host failure: the caller decides which it was
+                bosshost.get({}, "superset").pages("w1", timeout=1)
+            self.assertLess(time.time() - start, 3)
 
 
 if __name__ == "__main__":

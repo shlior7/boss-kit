@@ -403,8 +403,8 @@ export const register: Register = on => {
           {v.delivered.length > 0 && section('delivered', `${v.delivered.length} newest`)}
           {v.delivered.map(r => field(r.hm, text(r.kind === 'commit' ? r.text : [r.kind, r.text].filter(Boolean).join('  '), true)))}
 
-          {(v.pages?.length ?? 0) > 0 && section('pages', '.boss-worker/pages.jsonl')}
-          {(v.pages ?? []).map((p, i) => field(ago(Math.max(0, now - p.at)), linkButton(`page-${p.url}-${i}`, `${p.title} ↗`, p.url)))}
+          {(v.pages?.length ?? 0) > 0 && section('pages', `${v.pages?.length} newest`)}
+          {(v.pages ?? []).map((p, i) => field(p.at ? ago(Math.max(0, now - p.at)) : '', linkButton(`page-${p.url}-${i}`, `${p.title} ↗`, p.url)))}
 
           {v.notes.length > 0 && section('notes', '.boss-worker/notes.md')}
           {v.notes.map(n => text(n, true))}

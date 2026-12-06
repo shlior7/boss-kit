@@ -159,8 +159,10 @@ export type WorkerView = {
   notes: string[]
   /** newest first */
   msgs: BossMsg[]
-  /** the pages this worker published, newest first (.boss-worker/pages.jsonl) */
+  /** the pages this worker published, newest first (.boss-worker/pages.jsonl, then the host's listed pages) */
   pages?: Page[]
+  /** the host's page list could not be read: pages shows its last good read */
+  pagesFailed?: boolean
   /** config's page provider, when `pages` names one */
   pagesTo?: string
 }

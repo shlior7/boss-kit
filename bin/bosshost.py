@@ -194,6 +194,11 @@ class Host:
         return [(p["label"], p["pattern"]) for p in self.manifest.get("proof_links") or [] if p.get("label") and p.get("pattern")] + \
                [("page", p) for p in _list(self.root.get("proof_urls")) if p]
 
+    def pages(self, wid, timeout=20):
+        """The pages published on the host from worker *wid*: [{url, title, at}], newest first; None when the host could
+        not be read; raises TimeoutError when *timeout* seconds ran out first. A host without pages lists none."""
+        return []
+
     def detect(self):
         """What onboarding shows for this host: installed CLI, whether it answers, this session's id on it."""
         return {"cli": installed(self.manifest), "ok": bool(installed(self.manifest)), "session": self.self_id() if self.manifest["session_env"] and any(os.environ.get(v) for v in self.manifest["session_env"]) else ""}

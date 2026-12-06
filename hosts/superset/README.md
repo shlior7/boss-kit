@@ -9,7 +9,7 @@ Paradev (formerly Superset) CLI 2.x. A worker is a **workspace**: a git worktree
 | Messages | `terminals send`; the plugin clears the input line (`--keys ctrl+u`) first. Text sent mid-turn can be dropped, so mail wakes only an idle terminal |
 | Envelope | on the worker's screen; `watch.sh` reads it. `SUPERSET_WORKER_DONE` / `_BLOCKED`, the older token, still counts for this host |
 | Folders | workspace tags |
-| Pages | Superset pages (`superset pages publish`); proof links `https://app.superset.sh/page/…` |
+| Pages | Superset pages (`superset pages publish`); proof links `https://app.paradev.com/page/…` (what the CLI prints now) and the older `https://app.superset.sh/page/…`. The pane lists a worker's pages with `pages list --workspace <id>` |
 | Closing | `boss-host close` closes the pane, so no "Session ended" tab stays; `close-dead` sweeps tabs whose session ended |
 
 Config, under `hosts.superset`: `host_id` (the host's machine id; empty = `$BOSS_HOST`, else your first host; the older top-level `superset_host` still counts), `project` (the Paradev project new workspaces go in; empty = the one whose repo matches).
