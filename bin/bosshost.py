@@ -194,10 +194,9 @@ class Host:
         return [(p["label"], p["pattern"]) for p in self.manifest.get("proof_links") or [] if p.get("label") and p.get("pattern")] + \
                [("page", p) for p in _list(self.root.get("proof_urls")) if p]
 
-    def pages(self, wid, branch="", base="", timeout=20):
-        """The pages published on the host from worker *wid*, or from its project's other workers on *branch* (never on
-        *base*): [{url, title, at}], newest first; None when the host could not be read within *timeout* seconds.
-        A host without pages lists none."""
+    def pages(self, wid, timeout=20):
+        """The pages published on the host from worker *wid*: [{url, title, at}], newest first; None when the host could
+        not be read within *timeout* seconds. A host without pages lists none."""
         return []
 
     def detect(self):

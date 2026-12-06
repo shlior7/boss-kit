@@ -22,7 +22,6 @@ class Host(bosshost.Host):
         super().__init__(cfg, manifest)
         self.cli = bosshost.installed(manifest) or "superset"
         self._host = None
-        self._listed = None  # this machine's workspaces, read once per process for pages()
 
     def sh(self, *args, timeout=40):
         return run([self.cli, *args], timeout=timeout)
@@ -69,37 +68,17 @@ class Host(bosshost.Host):
         w = next((w for w in self._local() if w.get("branch") == branch and not w.get("archivedAt")), None)
         return {"id": w["id"], "worktree": w.get("worktreePath") or ""} if w else None
 
-    def pages(self, ws, branch="", base="", timeout=20):
-        """`pages list` for this workspace, plus this project's other local workspaces on its branch (an earlier dispatch
-        of the same branch), never on the base branch. One workspace list per process; None when any call fails or
-        *timeout* runs out, so the caller keeps its last good read."""
-        end = time.time() + timeout
-
-        def call(*args):
-            left = end - time.time()
-            return _json(self.sh(*args, "--json", timeout=left), None) if left > 0 else None
-
-        wids = [ws]
-        if branch and branch not in (base, "main", "master", "HEAD"):
-            if self._listed is None:
-                rows = call("workspaces", "list", "--local")
-                if rows is None:
-                    return None
-                self._listed = rows if isinstance(rows, list) else rows.get("workspaces", []) if isinstance(rows, dict) else []
-            rows = [w for w in self._listed if isinstance(w, dict)]
-            project = next((w.get("projectId") for w in rows if w.get("id") == ws), None)
-            wids += [w["id"] for w in rows if project and w.get("projectId") == project and w.get("branch") == branch
-                     and w.get("id") and w["id"] != ws]
+    def pages(self, ws, timeout=20):
+        """`pages list` for this workspace; None when it fails or runs out *timeout*, so the caller keeps its last good read."""
+        res = _json(self.sh("pages", "list", "--workspace", ws, "--limit", "20", "--json", timeout=timeout), None)
+        if not isinstance(res, (dict, list)):
+            return None
         out = {}
-        for wid in wids:
-            res = call("pages", "list", "--workspace", wid, "--limit", "20")
-            if not isinstance(res, (dict, list)):
-                return None
-            for p in res.get("items") or [] if isinstance(res, dict) else res:  # {items, nextCursor} with --limit, else a bare list
-                url = str(p.get("url") or "") if isinstance(p, dict) else ""
-                if url.startswith(("http://", "https://")) and url not in out:
-                    out[url] = {"url": url, "title": str(p.get("title") or p.get("slug") or url)[:80],
-                                "at": self._epoch(p.get("publishedAt") or p.get("createdAt"))}
+        for p in res.get("items") or [] if isinstance(res, dict) else res:  # {items, nextCursor} with --limit, else a bare list
+            url = str(p.get("url") or "") if isinstance(p, dict) else ""
+            if url.startswith(("http://", "https://")) and url not in out:
+                out[url] = {"url": url, "title": str(p.get("title") or p.get("slug") or url)[:80],
+                            "at": self._epoch(p.get("publishedAt") or p.get("createdAt"))}
         return sorted(out.values(), key=lambda p: p["at"], reverse=True)
 
     @staticmethod

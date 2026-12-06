@@ -291,30 +291,28 @@ def merge_pages(own, listed):
     return sorted(out.values(), key=lambda p: p["at"], reverse=True)[:PAGE_ROWS]
 
 
-def host_pages(host, cfg, cache_dir, wid, branch, base, fresh=False, deadline=None):
-    """(pages, failed): what the host lists for worker *wid* and its branch. Cached PR_TTL_S per worker and branch unless
-    fresh. Each read gets PAGE_READ_S, or what is left of *deadline* (shared by one refresh) when that is less. A read
-    that fails, or runs out a full PAGE_READ_S, is a host failure (failed True); one skipped or cut short only because the
+def host_pages(host, cfg, cache_dir, wid, fresh=False, deadline=None):
+    """(pages, failed): what the host lists for worker *wid*. Cached PR_TTL_S per worker unless fresh. Each read gets
+    PAGE_READ_S, or what is left of *deadline* (shared by one refresh) when that is less. A read that fails, or runs out a full PAGE_READ_S, is a host failure (failed True); one skipped or cut short only because the
     refresh's budget ran out is not, and a later refresh reads it. Both keep the last good read.
     Nothing when config sends pages elsewhere (an artifact, a provider): the host then has none of ours."""
     if not wid or cfg.get("pages", "auto") not in ("auto", "host"):
         return [], False
     cache = os.path.join(cache_dir, "deck-pages.json")
-    key = f"{wid} {branch}"
-    hit = bosshost._json(bosskit._read(cache), {}).get(key) or {}
+    hit = bosshost._json(bosskit._read(cache), {}).get(wid) or {}
     if hit and not fresh and time.time() - hit["at"] < PR_TTL_S:
         return hit["pages"], False
     timeout = min(PAGE_READ_S, deadline - time.time() if deadline else PAGES_BUDGET_S)
     if timeout <= 0:
         return hit.get("pages", []), False
     start = time.time()
-    got = host.pages(wid, branch, base, timeout=timeout)
+    got = host.pages(wid, timeout=timeout)
     if got is None:
         cut = timeout < PAGE_READ_S and time.time() - start >= timeout * 0.9  # timed out on what the budget left it
         return hit.get("pages", []), not cut
     with bosskit.locked(cache):  # another refresh may have written its workers since we read
         saved = bosshost._json(bosskit._read(cache), {})
-        saved[key] = {"at": time.time(), "pages": got}
+        saved[wid] = {"at": time.time(), "pages": got}
         bosskit.save_json(cache, saved)
     return got, False
 
@@ -993,7 +991,7 @@ def worker_view(home, ws, cwd, status=None, fresh=False):
     me = host.worker(ws) or {}
     msgs = [e for e in evs if e["stage"].lower() == "msg"]
     stages = [e for e in evs if e["stage"].lower() not in BOSS_TEXT]
-    listed, pages_failed = host_pages(host, cfg, cache, ws, branch, base, fresh, time.time() + PAGES_BUDGET_S)
+    listed, pages_failed = host_pages(host, cfg, cache, ws, fresh, time.time() + PAGES_BUDGET_S)
     return {
         "project": project, "task": task, "goal": re.sub(r"^\S+?(?::\s*|\s+|$)", "", text, count=1) or text, "ledger": ledger, "date": date,
         "ws": ws, "name": (me.get("name") or task)[:28], "branch": branch, "base": base, "behind": int(behind or 0),
@@ -1088,8 +1086,7 @@ def main():
     workers, hidden = cap_workers(workers, cfg.get("deck_max_workers"))
     deadline, unread = time.time() + PAGES_BUDGET_S, 0
     for w in workers:  # the listed rows only: a hidden worker's pages are never shown
-        listed, failed = host_pages(host, cfg, ctx.cache, w.get("id"), w["branch"], (w.get("pr") or {}).get("base") or cfg.get("base_branch") or "main",
-                                    "--fresh" in sys.argv, deadline)
+        listed, failed = host_pages(host, cfg, ctx.cache, w.get("id"), "--fresh" in sys.argv, deadline)
         w["pages"], unread = merge_pages(w["pages"], listed), unread + failed
     for w in everyone:
         seen[w["ws"]] = {"name": w["name"], "branch": w["branch"], "prTag": w["prTag"], "tags": w["tags"]}

@@ -120,44 +120,23 @@ class Superset(unittest.TestCase):
                           slug("ssh://git@github.com/acme/widgets"), slug("acme/widgets"), slug("git@example.com:other.git"), slug("")],
                          ["acme/widgets"] * 4 + ["", ""])
 
-    # `pages list --json` and `workspaces list --local --json` as the CLI prints them (fields trimmed, values made up).
-    SPACES = json.dumps([
-        {"id": "w1", "projectId": "p-widgets", "branch": "fix/a"},
-        {"id": "w0", "projectId": "p-widgets", "branch": "fix/a", "archivedAt": "2026-01-01T00:00:00.000Z"},  # an earlier dispatch
-        {"id": "x1", "projectId": "p-gadgets", "branch": "fix/a"},  # another repo, same branch name
-        {"id": "m1", "projectId": "p-widgets", "branch": "main"}])
-
     @staticmethod
     def listed(*pages):
+        """`pages list --json --limit` as the CLI prints it (fields trimmed, values made up)."""
         return json.dumps({"items": [{"id": f"pg-{n}", "slug": slug, "title": title, "url": f"https://pages.example.com/page/{slug}",
                                       "createdAt": at, "publishedAt": at, "updatedAt": at, "archivedAt": None}
                                      for n, (slug, title, at) in enumerate(pages)], "nextCursor": None})
 
-    def test_pages_lists_its_workspace_and_the_same_projects_branch_never_another_repo(self):
-        h = self.host({}, {"workspaces list --local": self.SPACES,
-                           "pages list --workspace w1 ": self.listed(("after", "after run", "2026-01-02T10:00:00.000Z")),
-                           "pages list --workspace w0 ": self.listed(("before", "before run", "2026-01-01T10:00:00Z"),
-                                                                    ("after", "dup", "2026-01-02T10:00:00Z")),
-                           "pages list --workspace x1 ": self.listed(("other", "other repo", "2026-01-03T10:00:00Z"))})
-        got = h.pages("w1", "fix/a", "main")
+    def test_pages_lists_its_own_workspace_newest_first_each_url_once(self):
+        h = self.host({}, {"pages list --workspace w1 ": self.listed(("before", "before run", "2026-01-01T10:00:00Z"),
+                                                                    ("after", "after run", "2026-01-02T10:00:00.000Z"),
+                                                                    ("after", "dup", "2026-01-02T10:00:00Z"))})
+        got = h.pages("w1")
         self.assertEqual([(p["title"], p["at"]) for p in got], [("after run", 1767348000), ("before run", 1767261600)])
         self.assertEqual(got[0]["url"], "https://pages.example.com/page/after")
-        self.assertFalse(any("x1" in c for c in self.logged()))
-        h.pages("w1", "fix/a", "main")
-        self.assertEqual(sum("workspaces list" in c for c in self.logged()), 1)  # one workspace list per process
+        self.assertEqual(self.logged(), ["superset pages list --workspace w1 --limit 20 --json"])  # one call, no workspace list
         bare = self.host({}, {"pages list --workspace w9 ": json.dumps(json.loads(self.listed(("x", "bare list", "2026-01-02T10:00:00Z")))["items"])})
         self.assertEqual([p["title"] for p in bare.pages("w9")], ["bare list"])  # the CLI prints a bare list without --limit
-        self.assertIn("superset pages list --workspace w1 --limit 20 --json", self.logged())
-
-    def test_pages_on_the_base_branch_lists_only_its_own_workspace(self):
-        h = self.host({}, {"workspaces list --local": self.SPACES,
-                           "pages list --workspace m1 ": self.listed(("own", "own", "2026-01-02T10:00:00Z")),
-                           "pages list --workspace w1 ": self.listed(("feature", "a feature's page", "2026-01-02T10:00:00Z"))})
-        for base in ("main", "develop"):
-            self.assertEqual([p["title"] for p in h.pages("m1", "main", base)], ["own"])
-        self.assertEqual([p["title"] for p in h.pages("w1", "fix/a", "fix/a")], ["a feature's page"])  # a branch that is the base
-        self.assertEqual(self.logged(), ["superset pages list --workspace m1 --limit 20 --json"] * 2
-                         + ["superset pages list --workspace w1 --limit 20 --json"])
 
     def test_page_proof_links_match_both_page_domains(self):
         rxs = [re.compile(p) for label, p in bosshost.get({}, "superset").proof_links() if label == "page"]
@@ -168,16 +147,16 @@ class Superset(unittest.TestCase):
                                               "https://app.paradev.com.evil.example/page/x")))
 
     def test_pages_is_none_when_the_cli_fails_or_is_too_slow(self):
-        stubs = fake_cli(self.tmp, "superset", {"workspaces list --local": self.SPACES}, fails=("pages list",))
+        stubs = fake_cli(self.tmp, "superset", {}, fails=("pages list",))
         with mock.patch.dict(os.environ, {"PATH": f"{stubs}:/usr/bin:/bin"}):
-            self.assertIsNone(bosshost.get({}, "superset").pages("w1", "fix/a", "main"))
+            self.assertIsNone(bosshost.get({}, "superset").pages("w1"))
         slow = os.path.join(self.tmp, "slow")
         os.makedirs(slow)
         open(os.path.join(slow, "superset"), "w").write("#!/bin/sh\nexec sleep 5\n")
         os.chmod(os.path.join(slow, "superset"), 0o755)
         with mock.patch.dict(os.environ, {"PATH": f"{slow}:/usr/bin:/bin"}):
             start = time.time()
-            self.assertIsNone(bosshost.get({}, "superset").pages("w1", "fix/a", "main", timeout=1))
+            self.assertIsNone(bosshost.get({}, "superset").pages("w1", timeout=1))
             self.assertLess(time.time() - start, 3)
 
 

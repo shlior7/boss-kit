@@ -1302,7 +1302,7 @@ class HostPages(Branched):
         return bosskit._read(os.path.join(self.fixdir, "pages.calls")).splitlines()
 
     def test_a_host_with_no_pages_shows_the_pages_file_as_before(self):
-        self.assertEqual(bosshost.Host.pages(None, self.WS, self.BRANCH, "main"), [])
+        self.assertEqual(bosshost.Host.pages(None, self.WS), [])
         d = self.boss()
         self.assertEqual(d["workers"][0]["pages"], [self.OWN])
         self.assertFalse(any("pages" in a["text"] for a in d["attention"]))
@@ -1315,7 +1315,7 @@ class HostPages(Branched):
         want = [("listed run", 3000), ("own title", 2000)]
         self.assertEqual([(p["title"], p["at"]) for p in self.boss()["workers"][0]["pages"]], want)
         self.assertEqual([(p["title"], p["at"]) for p in self.worker()["pages"]], want)
-        self.assertEqual(self.pages_calls(), [f"{self.WS} {self.BRANCH} main"])  # the worker view reused the boss's read
+        self.assertEqual(self.pages_calls(), [self.WS])  # the worker view reused the boss's read
         self.boss()
         self.assertEqual(len(self.pages_calls()), 1)  # cached
         self.boss("--fresh")
@@ -1350,7 +1350,7 @@ class HostPages(Branched):
             def __init__(self):
                 pass
 
-            def pages(self, wid, branch="", base="", timeout=20):
+            def pages(self, wid, timeout=20):
                 calls.append((wid, round(timeout, 2)))
                 if fails:
                     return None
@@ -1358,7 +1358,7 @@ class HostPages(Branched):
                 return [page] if read_s <= timeout else None
 
         with mock.patch("time.time", lambda: clock[0]):
-            got = [deck.host_pages(Host(), {}, self.tmp, f"w{i}", "fix/a", "main", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(workers)]
+            got = [deck.host_pages(Host(), {}, self.tmp, f"w{i}", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(workers)]
         return got, calls
 
     def test_a_slow_host_is_reported_and_stalls_nothing(self):
@@ -1373,7 +1373,7 @@ class HostPages(Branched):
         self.assertEqual(calls[-1][1], 0.4)  # the last read only got what the budget left, and was cut off
         self.assertEqual([f for _, f in got], [False] * 12)  # no warning
         self.assertEqual([bool(p) for p, _ in got], [True] * 8 + [False] * 4)
-        self.assertEqual(sorted(json.load(open(os.path.join(self.tmp, "deck-pages.json")))), [f"w{i} fix/a" for i in range(8)])  # the rest read later
+        self.assertEqual(sorted(json.load(open(os.path.join(self.tmp, "deck-pages.json")))), [f"w{i}" for i in range(8)])  # the rest read later
 
     def test_a_host_that_errors_is_reported_even_on_a_short_budget(self):
         got, _ = self.refresh(0, 1, fails=True)
