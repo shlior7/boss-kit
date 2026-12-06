@@ -1327,7 +1327,7 @@ class HostPages(Branched):
         json.dump("fail", open(os.path.join(self.fixdir, "pages.json"), "w"))
         d = self.boss("--fresh")
         self.assertEqual([p["title"] for p in d["workers"][0]["pages"]], ["listed run", "own title"])
-        self.assertIn({"level": "check", "text": "host pages unreadable for 1 worker: last read shown"}, d["attention"])
+        self.assertIn({"level": "check", "text": "host pages unreadable for 1 worker"}, d["attention"])
         w = self.worker("--fresh")
         self.assertEqual(([p["title"] for p in w["pages"]], w["pagesFailed"]), (["listed run", "own title"], True))
 
@@ -1339,24 +1339,45 @@ class HostPages(Branched):
             self.assertEqual(self.boss("--fresh")["workers"][0]["pages"], [self.OWN])
         self.assertEqual(self.pages_calls(), [])
 
-    def test_one_refreshs_host_reads_share_a_budget_and_a_slow_one_stalls_nothing(self):
+    def refresh(self, read_s, workers, fails=False):
+        """One refresh's host_pages over *workers* on a host whose read takes *read_s* (cut off at its timeout, as the
+        CLI is); a failing host errors at once. (results, [(wid, timeout)])."""
         deck = load_script("boss-deck-data.py")
         clock, calls = [1000.0], []
+        page = {"url": "https://pages.example.com/p/x", "title": "x", "at": 1}
 
-        class Slow(bosshost.Host):
+        class Host(bosshost.Host):
             def __init__(self):
                 pass
 
             def pages(self, wid, branch="", base="", timeout=20):
-                calls.append((wid, timeout))
-                clock[0] += timeout  # hangs to its timeout, then fails
-                return None
+                calls.append((wid, round(timeout, 2)))
+                if fails:
+                    return None
+                clock[0] += min(read_s, timeout)
+                return [page] if read_s <= timeout else None
 
         with mock.patch("time.time", lambda: clock[0]):
-            got = [deck.host_pages(Slow(), {}, self.tmp, f"w{i}", "fix/a", "main", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(3)]
-        self.assertEqual(calls, [("w0", deck.PAGES_BUDGET_S)])  # what is left of the budget; no call after it
-        self.assertEqual(got, [([], True), ([], False), ([], False)])
+            got = [deck.host_pages(Host(), {}, self.tmp, f"w{i}", "fix/a", "main", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(workers)]
+        return got, calls
+
+    def test_a_slow_host_is_reported_and_stalls_nothing(self):
+        got, calls = self.refresh(60, 3)  # every read hangs past its whole PAGE_READ_S
+        self.assertEqual(calls, [("w0", 5), ("w1", 5)])  # the budget holds two full reads; no call after it
+        self.assertEqual(got, [([], True), ([], True), ([], False)])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deck-pages.json")))  # nothing cached: the next refresh asks again
+
+    def test_a_healthy_host_cut_off_by_the_refresh_budget_is_no_failure(self):
+        got, calls = self.refresh(1.2, 12)  # 12 workers, an empty cache: the budget runs out mid-read
+        self.assertEqual(len(calls), 9)
+        self.assertEqual(calls[-1][1], 0.4)  # the last read only got what the budget left, and was cut off
+        self.assertEqual([f for _, f in got], [False] * 12)  # no warning
+        self.assertEqual([bool(p) for p, _ in got], [True] * 8 + [False] * 4)
+        self.assertEqual(sorted(json.load(open(os.path.join(self.tmp, "deck-pages.json")))), [f"w{i} fix/a" for i in range(8)])  # the rest read later
+
+    def test_a_host_that_errors_is_reported_even_on_a_short_budget(self):
+        got, _ = self.refresh(0, 1, fails=True)
+        self.assertEqual(got, [([], True)])
 
 
 class Folders(Home):

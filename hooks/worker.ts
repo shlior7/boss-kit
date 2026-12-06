@@ -87,7 +87,7 @@ export function workerWarnings(v: WorkerView, l: Live | null, kitStale = false):
     p?.ci === 'red' ? 'CI red' : '',
     p && l && !l.busy && l.turnAt > 0 && !done ? 'idle, no DONE comment on the PR' : '',
     kitStale ? KIT_STALE : '',
-    v.pagesFailed ? 'host pages unreadable · last read shown' : '',
+    v.pagesFailed ? 'host pages unreadable' : '',
   ].filter(Boolean)
 }
 

@@ -57,6 +57,7 @@ PR_TTL_S = 300
 DEFAULT_MAX_WORKERS = 12  # config deck_max_workers: the worker rows the pane lists before "+N more"
 HEAD_BUDGET_S = 20  # one refresh's total time on uncached by-head lookups
 PAGES_BUDGET_S = 10  # one refresh's total time on uncached host page lookups
+PAGE_READ_S = 5  # one host page read; a read slower than this is a slow host, reported
 DONE_TODAY_ROWS = 5
 EVENT_ROWS = 8  # a workspace's newest events, for its timeline
 # Event stages, lower-cased. DONE_EVENTS: the worker finished; END_EVENTS: the work is over; CHECKED_EVENTS: the boss verified it.
@@ -292,7 +293,9 @@ def merge_pages(own, listed):
 
 def host_pages(host, cfg, cache_dir, wid, branch, base, fresh=False, deadline=None):
     """(pages, failed): what the host lists for worker *wid* and its branch. Cached PR_TTL_S per worker and branch unless
-    fresh. Past *deadline* (shared by one refresh) no call; on a failed call, failed is True; both keep the last good read.
+    fresh. Each read gets PAGE_READ_S, or what is left of *deadline* (shared by one refresh) when that is less. A read
+    that fails, or runs out a full PAGE_READ_S, is a host failure (failed True); one skipped or cut short only because the
+    refresh's budget ran out is not, and a later refresh reads it. Both keep the last good read.
     Nothing when config sends pages elsewhere (an artifact, a provider): the host then has none of ours."""
     if not wid or cfg.get("pages", "auto") not in ("auto", "host"):
         return [], False
@@ -301,15 +304,18 @@ def host_pages(host, cfg, cache_dir, wid, branch, base, fresh=False, deadline=No
     hit = bosshost._json(bosskit._read(cache), {}).get(key) or {}
     if hit and not fresh and time.time() - hit["at"] < PR_TTL_S:
         return hit["pages"], False
-    left = deadline - time.time() if deadline else PAGES_BUDGET_S
-    got = host.pages(wid, branch, base, timeout=min(20, left)) if left > 0 else hit.get("pages", [])
+    timeout = min(PAGE_READ_S, deadline - time.time() if deadline else PAGES_BUDGET_S)
+    if timeout <= 0:
+        return hit.get("pages", []), False
+    start = time.time()
+    got = host.pages(wid, branch, base, timeout=timeout)
     if got is None:
-        return hit.get("pages", []), True
-    if left > 0:
-        with bosskit.locked(cache):  # another refresh may have written its workers since we read
-            saved = bosshost._json(bosskit._read(cache), {})
-            saved[key] = {"at": time.time(), "pages": got}
-            bosskit.save_json(cache, saved)
+        cut = timeout < PAGE_READ_S and time.time() - start >= timeout * 0.9  # timed out on what the budget left it
+        return hit.get("pages", []), not cut
+    with bosskit.locked(cache):  # another refresh may have written its workers since we read
+        saved = bosshost._json(bosskit._read(cache), {})
+        saved[key] = {"at": time.time(), "pages": got}
+        bosskit.save_json(cache, saved)
     return got, False
 
 
@@ -1118,7 +1124,7 @@ def main():
     box = mail(ctx.inbox)
     todo = attention([w for w in everyone if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
     if unread:
-        todo.append({"level": "check", "text": f"host pages unreadable for {unread} worker{'s' * (unread > 1)}: last read shown"})
+        todo.append({"level": "check", "text": f"host pages unreadable for {unread} worker{'s' * (unread > 1)}"})
     working = sum(w["state"] == "working" for w in everyone)
     for_you = sum(a["level"] == "act" for a in todo)
     bosskit.heartbeat(ctx, host.host_id(), {"working": working, "forYou": for_you, "terminal": own_term,

@@ -1,6 +1,7 @@
 """The superset host plugin: the commands boss-kit has always run, against a fake `superset` on PATH."""
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -157,6 +158,14 @@ class Superset(unittest.TestCase):
         self.assertEqual([p["title"] for p in h.pages("w1", "fix/a", "fix/a")], ["a feature's page"])  # a branch that is the base
         self.assertEqual(self.logged(), ["superset pages list --workspace m1 --limit 20 --json"] * 2
                          + ["superset pages list --workspace w1 --limit 20 --json"])
+
+    def test_page_proof_links_match_both_page_domains(self):
+        rxs = [re.compile(p) for label, p in bosshost.get({}, "superset").proof_links() if label == "page"]
+        hit = lambda url: any(rx.search(url) for rx in rxs)
+        self.assertTrue(hit("https://app.paradev.com/page/retry-timings-ab12cd"))  # what `pages publish` prints now
+        self.assertTrue(hit("https://app.superset.sh/page/retry-timings"))  # older links in PRs and ledgers
+        self.assertFalse(any(hit(u) for u in ("https://app.paradev.com/settings", "https://example.com/app.paradev.com/page/x",
+                                              "https://app.paradev.com.evil.example/page/x")))
 
     def test_pages_is_none_when_the_cli_fails_or_is_too_slow(self):
         stubs = fake_cli(self.tmp, "superset", {"workspaces list --local": self.SPACES}, fails=("pages list",))

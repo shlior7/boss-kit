@@ -43,7 +43,7 @@ const lv = (o: Partial<Live> = {}): Live => ({ busy: true, turnAt: 0, tasks: [],
 test('warnings: context, behind its base, red CI, idle with no DONE comment', () => {
   expect(workerWarnings(view(), lv())).toEqual([])
   expect(workerWarnings(view(), lv(), true)).toEqual(['kit updated · restart: claude --continue'])
-  expect(workerWarnings(view({ pagesFailed: true }), lv())).toEqual(['host pages unreadable · last read shown'])
+  expect(workerWarnings(view({ pagesFailed: true }), lv())).toEqual(['host pages unreadable'])
   expect(workerWarnings(view({ behind: 2, pr: pr({ ci: 'red' }) }), lv({ ctx: 64 }))).toEqual(['context 64% · clear soon', '2 behind origin/main', 'CI red'])
   expect(workerWarnings(view(), lv({ busy: false, turnAt: 5 }))).toEqual(['idle, no DONE comment on the PR'])
   expect(workerWarnings(view({ pr: pr({ doneAt: 200 }) }), lv({ busy: false, turnAt: 5 }))).toEqual([])
@@ -213,7 +213,7 @@ test('host-listed pages share PAGES with its own, each aged, the count in the he
   expect(texts).not.toContain('.boss-worker/pages.jsonl')
   const rows = texts.slice(texts.indexOf('3 newest') + 1, texts.indexOf('untimed ↗') + 1)
   expect(rows).toEqual(['2m', 'host run ↗', '2h', 'own notes ↗', '', 'untimed ↗'])  // an untimed page shows no age
-  expect(texts).toContain('! host pages unreadable · last read shown')
+  expect(texts).toContain('! host pages unreadable')
 })
 
 test('a worker session onboarded as the boss mid-session becomes the boss on its next tick: one pane, one timer', async ($, on) => {
