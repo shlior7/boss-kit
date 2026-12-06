@@ -25,7 +25,7 @@
   "proof_links": [
     {
       "label": "page",
-      "pattern": "^https://app\\.superset\\.sh/page/"
+      "pattern": "^https://app\\.(?:superset\\.sh|paradev\\.com)/page/"
     }
   ],
   "defaults": {

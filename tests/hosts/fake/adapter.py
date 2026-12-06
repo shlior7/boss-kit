@@ -39,6 +39,15 @@ class Host(bosshost.Host):
         w = next((w for w in read("list.json", []) if w.get("branch") == branch), None)
         return {"id": w["id"], "worktree": w.get("worktreePath") or ""} if w else None
 
+    def pages(self, wid, timeout=20):
+        """$FIX/pages.json, "fail" for a failed read; without it, a host with no pages. Each call is logged to pages.calls."""
+        got = read("pages.json", None)
+        if got is None:
+            return super().pages(wid, timeout)
+        with open(fix("pages.calls"), "a") as f:
+            f.write(f"{wid}\n")
+        return None if got == "fail" else got
+
     def create(self, repo, branch, prompt, model="", effort="", name="", folder=""):
         self.log("create", repo, branch, prompt, model, effort, name, folder)
         return "new00001"

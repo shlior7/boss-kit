@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime
 
 import bosshost
 from bosshost import _json, run
@@ -66,6 +67,33 @@ class Host(bosshost.Host):
     def by_branch(self, branch):
         w = next((w for w in self._local() if w.get("branch") == branch and not w.get("archivedAt")), None)
         return {"id": w["id"], "worktree": w.get("worktreePath") or ""} if w else None
+
+    def pages(self, ws, timeout=20):
+        """`pages list` for this workspace; None when it fails, TimeoutError when it runs out *timeout*."""
+        try:
+            r = subprocess.run([self.cli, "pages", "list", "--workspace", ws, "--limit", "20", "--json"],
+                               capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f"superset pages list: no answer in {timeout:.1f}s") from None
+        except OSError:
+            return None
+        res = _json(r.stdout, None) if r.returncode == 0 else None
+        if not isinstance(res, (dict, list)):
+            return None
+        out = {}
+        for p in res.get("items") or [] if isinstance(res, dict) else res:  # {items, nextCursor} with --limit, else a bare list
+            url = str(p.get("url") or "") if isinstance(p, dict) else ""
+            if url.startswith(("http://", "https://")) and url not in out:
+                out[url] = {"url": url, "title": str(p.get("title") or p.get("slug") or url)[:80],
+                            "at": self._epoch(p.get("publishedAt") or p.get("createdAt"))}
+        return sorted(out.values(), key=lambda p: p["at"], reverse=True)
+
+    @staticmethod
+    def _epoch(iso):
+        try:
+            return int(datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            return 0
 
     def _project(self, repo):
         if self.cfg.get("project"):
