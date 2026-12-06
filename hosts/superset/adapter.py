@@ -93,9 +93,9 @@ class Host(bosshost.Host):
         out = {}
         for wid in wids:
             res = call("pages", "list", "--workspace", wid, "--limit", "20")
-            if not isinstance(res, dict):
+            if not isinstance(res, (dict, list)):
                 return None
-            for p in res.get("items") or []:
+            for p in res.get("items") or [] if isinstance(res, dict) else res:  # {items, nextCursor} with --limit, else a bare list
                 url = str(p.get("url") or "") if isinstance(p, dict) else ""
                 if url.startswith(("http://", "https://")) and url not in out:
                     out[url] = {"url": url, "title": str(p.get("title") or p.get("slug") or url)[:80],

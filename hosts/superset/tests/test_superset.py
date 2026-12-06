@@ -144,6 +144,8 @@ class Superset(unittest.TestCase):
         self.assertFalse(any("x1" in c for c in self.logged()))
         h.pages("w1", "fix/a", "main")
         self.assertEqual(sum("workspaces list" in c for c in self.logged()), 1)  # one workspace list per process
+        bare = self.host({}, {"pages list --workspace w9 ": json.dumps(json.loads(self.listed(("x", "bare list", "2026-01-02T10:00:00Z")))["items"])})
+        self.assertEqual([p["title"] for p in bare.pages("w9")], ["bare list"])  # the CLI prints a bare list without --limit
         self.assertIn("superset pages list --workspace w1 --limit 20 --json", self.logged())
 
     def test_pages_on_the_base_branch_lists_only_its_own_workspace(self):
