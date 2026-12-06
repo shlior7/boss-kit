@@ -196,7 +196,7 @@ class Host:
 
     def pages(self, wid, timeout=20):
         """The pages published on the host from worker *wid*: [{url, title, at}], newest first; None when the host could
-        not be read within *timeout* seconds. A host without pages lists none."""
+        not be read; raises TimeoutError when *timeout* seconds ran out first. A host without pages lists none."""
         return []
 
     def detect(self):

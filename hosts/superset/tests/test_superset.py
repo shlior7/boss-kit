@@ -146,7 +146,7 @@ class Superset(unittest.TestCase):
         self.assertFalse(any(hit(u) for u in ("https://app.paradev.com/settings", "https://example.com/app.paradev.com/page/x",
                                               "https://app.paradev.com.evil.example/page/x")))
 
-    def test_pages_is_none_when_the_cli_fails_or_is_too_slow(self):
+    def test_pages_is_none_when_the_cli_fails_and_times_out_when_it_is_too_slow(self):
         stubs = fake_cli(self.tmp, "superset", {}, fails=("pages list",))
         with mock.patch.dict(os.environ, {"PATH": f"{stubs}:/usr/bin:/bin"}):
             self.assertIsNone(bosshost.get({}, "superset").pages("w1"))
@@ -156,7 +156,8 @@ class Superset(unittest.TestCase):
         os.chmod(os.path.join(slow, "superset"), 0o755)
         with mock.patch.dict(os.environ, {"PATH": f"{slow}:/usr/bin:/bin"}):
             start = time.time()
-            self.assertIsNone(bosshost.get({}, "superset").pages("w1", timeout=1))
+            with self.assertRaises(TimeoutError):  # a timeout, not a host failure: the caller decides which it was
+                bosshost.get({}, "superset").pages("w1", timeout=1)
             self.assertLess(time.time() - start, 3)
 
 

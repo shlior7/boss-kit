@@ -69,8 +69,15 @@ class Host(bosshost.Host):
         return {"id": w["id"], "worktree": w.get("worktreePath") or ""} if w else None
 
     def pages(self, ws, timeout=20):
-        """`pages list` for this workspace; None when it fails or runs out *timeout*, so the caller keeps its last good read."""
-        res = _json(self.sh("pages", "list", "--workspace", ws, "--limit", "20", "--json", timeout=timeout), None)
+        """`pages list` for this workspace; None when it fails, TimeoutError when it runs out *timeout*."""
+        try:
+            r = subprocess.run([self.cli, "pages", "list", "--workspace", ws, "--limit", "20", "--json"],
+                               capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f"superset pages list: no answer in {timeout:.1f}s") from None
+        except OSError:
+            return None
+        res = _json(r.stdout, None) if r.returncode == 0 else None
         if not isinstance(res, (dict, list)):
             return None
         out = {}

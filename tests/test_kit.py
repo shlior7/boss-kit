@@ -1339,9 +1339,10 @@ class HostPages(Branched):
             self.assertEqual(self.boss("--fresh")["workers"][0]["pages"], [self.OWN])
         self.assertEqual(self.pages_calls(), [])
 
-    def refresh(self, read_s, workers, fails=False):
-        """One refresh's host_pages over *workers* on a host whose read takes *read_s* (cut off at its timeout, as the
-        CLI is); a failing host errors at once. (results, [(wid, timeout)])."""
+    def refresh(self, read_s, workers, fails=False, left=None):
+        """One refresh's host_pages over *workers* on a host whose read takes *read_s* (cut off at its timeout with
+        TimeoutError, as the adapters are); a failing host errors after *read_s*. *left*: the refresh's budget, default
+        PAGES_BUDGET_S. (results, [(wid, timeout)])."""
         deck = load_script("boss-deck-data.py")
         clock, calls = [1000.0], []
         page = {"url": "https://pages.example.com/p/x", "title": "x", "at": 1}
@@ -1352,13 +1353,13 @@ class HostPages(Branched):
 
             def pages(self, wid, timeout=20):
                 calls.append((wid, round(timeout, 2)))
-                if fails:
-                    return None
                 clock[0] += min(read_s, timeout)
-                return [page] if read_s <= timeout else None
+                if read_s > timeout:
+                    raise TimeoutError
+                return None if fails else [page]
 
         with mock.patch("time.time", lambda: clock[0]):
-            got = [deck.host_pages(Host(), {}, self.tmp, f"w{i}", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(workers)]
+            got = [deck.host_pages(Host(), {}, self.tmp, f"w{i}", deadline=1000 + (left or deck.PAGES_BUDGET_S)) for i in range(workers)]
         return got, calls
 
     def test_a_slow_host_is_reported_and_stalls_nothing(self):
@@ -1378,6 +1379,8 @@ class HostPages(Branched):
     def test_a_host_that_errors_is_reported_even_on_a_short_budget(self):
         got, _ = self.refresh(0, 1, fails=True)
         self.assertEqual(got, [([], True)])
+        got, calls = self.refresh(3.7, 1, fails=True, left=4)  # errors late within a read the budget shortened to 4 s
+        self.assertEqual((calls, got), ([("w0", 4)], [([], True)]))
 
 
 class Folders(Home):

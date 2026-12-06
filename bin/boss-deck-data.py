@@ -293,8 +293,9 @@ def merge_pages(own, listed):
 
 def host_pages(host, cfg, cache_dir, wid, fresh=False, deadline=None):
     """(pages, failed): what the host lists for worker *wid*. Cached PR_TTL_S per worker unless fresh. Each read gets
-    PAGE_READ_S, or what is left of *deadline* (shared by one refresh) when that is less. A read that fails, or runs out a full PAGE_READ_S, is a host failure (failed True); one skipped or cut short only because the
-    refresh's budget ran out is not, and a later refresh reads it. Both keep the last good read.
+    PAGE_READ_S, or what is left of *deadline* (shared by one refresh) when that is less. A read that fails, or times out
+    on a full PAGE_READ_S, is a host failure (failed True); one skipped, or timed out only because the refresh's budget
+    left it less, is not, and a later refresh reads it. Both keep the last good read.
     Nothing when config sends pages elsewhere (an artifact, a provider): the host then has none of ours."""
     if not wid or cfg.get("pages", "auto") not in ("auto", "host"):
         return [], False
@@ -305,11 +306,12 @@ def host_pages(host, cfg, cache_dir, wid, fresh=False, deadline=None):
     timeout = min(PAGE_READ_S, deadline - time.time() if deadline else PAGES_BUDGET_S)
     if timeout <= 0:
         return hit.get("pages", []), False
-    start = time.time()
-    got = host.pages(wid, timeout=timeout)
+    try:
+        got = host.pages(wid, timeout=timeout)
+    except TimeoutError:  # a slow host only when it had its whole PAGE_READ_S, not just what the budget left
+        return hit.get("pages", []), timeout >= PAGE_READ_S
     if got is None:
-        cut = timeout < PAGE_READ_S and time.time() - start >= timeout * 0.9  # timed out on what the budget left it
-        return hit.get("pages", []), not cut
+        return hit.get("pages", []), True
     with bosskit.locked(cache):  # another refresh may have written its workers since we read
         saved = bosshost._json(bosskit._read(cache), {})
         saved[wid] = {"at": time.time(), "pages": got}
