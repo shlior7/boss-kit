@@ -43,6 +43,7 @@ const lv = (o: Partial<Live> = {}): Live => ({ busy: true, turnAt: 0, tasks: [],
 test('warnings: context, behind its base, red CI, idle with no DONE comment', () => {
   expect(workerWarnings(view(), lv())).toEqual([])
   expect(workerWarnings(view(), lv(), true)).toEqual(['kit updated · restart: claude --continue'])
+  expect(workerWarnings(view({ pagesFailed: true }), lv())).toEqual(['host pages unreadable · last read shown'])
   expect(workerWarnings(view({ behind: 2, pr: pr({ ci: 'red' }) }), lv({ ctx: 64 }))).toEqual(['context 64% · clear soon', '2 behind origin/main', 'CI red'])
   expect(workerWarnings(view(), lv({ busy: false, turnAt: 5 }))).toEqual(['idle, no DONE comment on the PR'])
   expect(workerWarnings(view({ pr: pr({ doneAt: 200 }) }), lv({ busy: false, turnAt: 5 }))).toEqual([])
@@ -195,6 +196,24 @@ test('a worker view lists the pages it published, newest first, under the provid
   expect(texts).toContain('pages → acme-pages')
   expect(texts.filter(t => /^[A-Z ]+$/.test(t))).toContain('PAGES')
   expect(texts.filter(t => t.endsWith('↗'))).toEqual(['after run ↗', 'before run ↗', 'demo ↗', 'PR ↗', 'boss ↗'])  // a listed page is not repeated
+})
+
+test('host-listed pages share PAGES with its own, each aged, the count in the header; an unreadable host list warns', async ($, on) => {
+  const at = 10_000
+  const pages = [{ url: 'https://example.com/p/host-run', title: 'host run', at: at - 120 }, { url: 'https://example.com/p/own', title: 'own notes', at: at - 7200 },
+    { url: 'https://example.com/p/untimed', title: 'untimed', at: 0 }]
+  const deck: WorkerDeck = { at: 0, worker: view({ pages, pagesFailed: true }) }
+  const clock = session(on, deck, [], [])
+  await clock.advance(at * 1000)
+  await $.session.start({ cwd: '/w/worker', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'boss-deck', args: '' } as Parameters<typeof $.command.run>[0])
+  const ui = await $.ui.mount({ plugin: 'boss', surface: 'terminal', component: 'Pane', requestId: 'boss-deck', props: {} as never })
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
+  expect(texts).toContain('3 newest')
+  expect(texts).not.toContain('.boss-worker/pages.jsonl')
+  const rows = texts.slice(texts.indexOf('3 newest') + 1, texts.indexOf('untimed ↗') + 1)
+  expect(rows).toEqual(['2m', 'host run ↗', '2h', 'own notes ↗', '', 'untimed ↗'])  // an untimed page shows no age
+  expect(texts).toContain('! host pages unreadable · last read shown')
 })
 
 test('a worker session onboarded as the boss mid-session becomes the boss on its next tick: one pane, one timer', async ($, on) => {

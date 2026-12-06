@@ -1144,8 +1144,8 @@ class WorkerView(Home):
         self.assertEqual(open(os.path.join(self.wt, exclude)).read().split().count(".boss-worker/"), 1)
 
 
-class HeadPr(Home):
-    """A workspace on a teammate's PR (a review, a restack) still gets that PR: looked up by head branch, any author."""
+class Branched(Home):
+    """A boss with one dispatched workspace on a feature branch, in its own worktree."""
 
     BOSS = "bbbbbbbb-0000-4000-8000-000000000009"
     WS = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -1182,6 +1182,11 @@ class HeadPr(Home):
 
     def head_calls(self):
         return len(bosskit._read(os.path.join(self.fixdir, "head.calls")).splitlines())
+
+
+
+class HeadPr(Branched):
+    """A workspace on a teammate's PR (a review, a restack) still gets that PR: looked up by head branch, any author."""
 
     def test_a_teammates_pr_joins_its_workspace_in_both_views_and_is_no_pr_row(self):
         d = self.boss()
@@ -1279,6 +1284,79 @@ class HeadPr(Home):
 
         with mock.patch.object(deck, "run", gh_newest_first):
             self.assertEqual(deck.head_pr({"repo": "acme/widgets"}, self.tmp, "feature")["num"], 77)
+
+
+class HostPages(Branched):
+    """Pages the host lists for a worker join the ones in its pages.jsonl, in both views; cached, budgeted, failures shown."""
+
+    OWN = {"url": "https://pages.example.com/p/own", "title": "own title", "at": 2000}
+    LISTED = [{"url": "https://pages.example.com/p/listed", "title": "listed run", "at": 3000},
+              {"url": "https://pages.example.com/p/own", "title": "host title", "at": 2000}]
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.wwt, ".boss-worker"))
+        open(os.path.join(self.wwt, ".boss-worker", "pages.jsonl"), "w").write(json.dumps(self.OWN) + "\n")
+
+    def pages_calls(self):
+        return bosskit._read(os.path.join(self.fixdir, "pages.calls")).splitlines()
+
+    def test_a_host_with_no_pages_shows_the_pages_file_as_before(self):
+        self.assertEqual(bosshost.Host.pages(None, self.WS, self.BRANCH, "main"), [])
+        d = self.boss()
+        self.assertEqual(d["workers"][0]["pages"], [self.OWN])
+        self.assertFalse(any("pages" in a["text"] for a in d["attention"]))
+        w = self.worker()
+        self.assertEqual((w["pages"], w["pagesFailed"]), ([self.OWN], False))
+        self.assertFalse(os.path.exists(os.path.join(self.fixdir, "pages.calls")))
+
+    def test_listed_pages_join_both_views_newest_first_and_the_own_title_wins(self):
+        self.fix("pages", self.LISTED)
+        want = [("listed run", 3000), ("own title", 2000)]
+        self.assertEqual([(p["title"], p["at"]) for p in self.boss()["workers"][0]["pages"]], want)
+        self.assertEqual([(p["title"], p["at"]) for p in self.worker()["pages"]], want)
+        self.assertEqual(self.pages_calls(), [f"{self.WS} {self.BRANCH} main"])  # the worker view reused the boss's read
+        self.boss()
+        self.assertEqual(len(self.pages_calls()), 1)  # cached
+        self.boss("--fresh")
+        self.assertEqual(len(self.pages_calls()), 2)
+
+    def test_a_failed_host_read_keeps_the_last_good_one_and_says_so(self):
+        self.fix("pages", self.LISTED)
+        self.boss()
+        json.dump("fail", open(os.path.join(self.fixdir, "pages.json"), "w"))
+        d = self.boss("--fresh")
+        self.assertEqual([p["title"] for p in d["workers"][0]["pages"]], ["listed run", "own title"])
+        self.assertIn({"level": "check", "text": "host pages unreadable for 1 worker: last read shown"}, d["attention"])
+        w = self.worker("--fresh")
+        self.assertEqual(([p["title"] for p in w["pages"]], w["pagesFailed"]), (["listed run", "own title"], True))
+
+    def test_pages_sent_elsewhere_ask_the_host_nothing(self):
+        self.fix("pages", self.LISTED)
+        for pages in ("artifact", {"provider": "acme-pages", "publish": "acme publish <dir>"}):
+            cfg = json.load(open(os.path.join(self.home, "widgets", "config.json")))
+            json.dump({**cfg, "pages": pages}, open(os.path.join(self.home, "widgets", "config.json"), "w"))
+            self.assertEqual(self.boss("--fresh")["workers"][0]["pages"], [self.OWN])
+        self.assertEqual(self.pages_calls(), [])
+
+    def test_one_refreshs_host_reads_share_a_budget_and_a_slow_one_stalls_nothing(self):
+        deck = load_script("boss-deck-data.py")
+        clock, calls = [1000.0], []
+
+        class Slow(bosshost.Host):
+            def __init__(self):
+                pass
+
+            def pages(self, wid, branch="", base="", timeout=20):
+                calls.append((wid, timeout))
+                clock[0] += timeout  # hangs to its timeout, then fails
+                return None
+
+        with mock.patch("time.time", lambda: clock[0]):
+            got = [deck.host_pages(Slow(), {}, self.tmp, f"w{i}", "fix/a", "main", deadline=1000 + deck.PAGES_BUDGET_S) for i in range(3)]
+        self.assertEqual(calls, [("w0", deck.PAGES_BUDGET_S)])  # what is left of the budget; no call after it
+        self.assertEqual(got, [([], True), ([], False), ([], False)])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deck-pages.json")))  # nothing cached: the next refresh asks again
 
 
 class Folders(Home):
