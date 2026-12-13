@@ -124,9 +124,11 @@ C
   chmod +x "$t/cli"
   local evbin=$t/none; [ -n "$EVENTS" ] && { evbin=$t/evbin; mkdir "$t/evbin"; printf '#!/bin/bash\n# --manual: the first line until the 3rd terminals read, then the second\nd=%s; [ "$(cat "$d/n" 2>/dev/null || echo 0)" -ge 3 ] && sed -n 2p "$d/events" || sed -n 1p "$d/events"\n' "$t" > "$t/evbin/boss-event"
     chmod +x "$t/evbin/boss-event"; printf '%s\n' "$EVENTS" > "$t/events"; }
-  CLAUDE_CONFIG_DIR=$t/claude BOSS_HOST=m-7 BOSS_HOST_CLI=$t/cli BOSS_BIN=$evbin BOSS_WATCH_POLL_S=0 BOSS_WATCH_POLLS=$1 "$S" w1 t1 > "$t/out" 2>"$t/err" & local pid=$!
+  mkdir "$t/watchers"; echo '{"pid":1,"ws":"w1"}' > "$t/watchers/1.json"; touch -t 202001010000 "$t/watchers/1.json"; touch -t 202101010000 "$t/ref"   # what `boss-host watch` leaves
+  BOSS_WATCHER_FILE=$t/watchers/1.json CLAUDE_CONFIG_DIR=$t/claude BOSS_HOST=m-7 BOSS_HOST_CLI=$t/cli BOSS_BIN=$evbin BOSS_WATCH_POLL_S=0 BOSS_WATCH_POLLS=$1 "$S" w1 t1 > "$t/out" 2>"$t/err" & local pid=$!
   for _ in $(seq 600); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done; kill $pid 2>/dev/null; wait $pid 2>/dev/null
-  cat "$t/out"; rm -rf "$t"; }
+  cat "$t/out"; [ -n "$STATE" ] && echo "rearms=$(jq -r '.rearms // 0' "$t/watchers/1.json") beat=$([ "$t/watchers/1.json" -nt "$t/ref" ] && echo yes || echo no)"
+  rm -rf "$t"; }
 fires(){ local name=$1 want=$2 got; shift 2; got=$(loop "$@" | head -1)
   if [ "$got" = "$want" ]; then echo "ok   $name -> $got"; else echo "FAIL $name: want '$want', got '${got:-nothing in 120 s}'"; fail=1; fi; }
 w=$(mktemp -d); { head -14 "$F/boxed-envelope.screen"; tail -8 "$F/boxed-envelope.screen"; } > "$w/working"; tail -32 "$F/boxed-envelope.screen" > "$w/tall"
@@ -145,8 +147,36 @@ new dig in" fires "a new manual burst wakes the boss once" "WORKER MANUAL (the u
 # A permission or security prompt the host does not report as blocked (snapshot says idle; 5 polls, under the idle fallback's 9)
 fires "a permission prompt on the screen fires blocked" "AGENT BLOCKED ON INPUT" 5 "$w/noshell" "$F/permission-prompt.screen"
 fires "a numbered approve/deny menu without the question fires blocked" "AGENT BLOCKED ON INPUT" 5 "$w/noshell" "$F/fetch-menu.screen"
-fires "prose quoting the question and a menu never fires blocked" "TIMEOUT" 5 "$w/noshell" "$F/prose-question.screen"
+# 2 polls a pass x 4 passes (3 re-arms) = 8 polls, under the idle fallback's 9
+fires "prose quoting the question and a menu never fires blocked" "TIMEOUT" 2 "$w/noshell" "$F/prose-question.screen"
+# Liveness and self-heal: every poll touches the watcher's own file (the deck's beat); a pass's TIMEOUT re-arms it in place, keeping
+# its baselines, up to 3 times (counted as "rearms" in that file), then it exits with TIMEOUT. 2 polls x 4 passes, under the idle fallback.
+got=$(STATE=1 loop 2 "$w/working" "$w/working" | tr '\n' ' ')
+if [ "$got" = "TIMEOUT rearms=3 beat=yes " ]; then echo "ok   TIMEOUT re-arms 3x, beats, then exits -> $got"; else echo "FAIL re-arm: want 'TIMEOUT rearms=3 beat=yes', got '$got'"; fail=1; fi
+got=$(STATE=1 loop 2 "$w/working" "$w/tall" "$w/t1" "$F/boxed-envelope.jsonl" | tail -1)
+if [ "$got" = "rearms=0 beat=yes" ]; then echo "ok   an envelope exits at once, never re-arming -> $got"; else echo "FAIL envelope re-armed or no beat: '$got'"; fail=1; fi
 rm -rf "$w"
+# TERMINAL GONE only when `terminals list` answers and shows the terminal exited or absent: an empty read with the terminal alive,
+# or a CLI that dies (exit 137: a SIGKILLed binary), is a failed read and the watcher keeps going (TIMEOUT here: 2 polls x 4 passes);
+# 9 failed reads in a row (3 polls x 4) fire TERMINAL UNREADABLE.
+gone(){ local t; t=$(mktemp -d); printf '%s' "$1" > "$t/list"
+  cat > "$t/cli" <<'C'
+#!/bin/bash
+d=$(dirname "$0")
+case "$1 $2" in
+  "terminals read") echo '{"text": ""}' ;;
+  "terminals list") case $(cat "$d/list") in
+    killed) exit 137 ;;
+    alive) echo '{"sessions":[{"terminalId":"t1","exited":false}]}' ;;
+    exited) echo '{"sessions":[{"terminalId":"t1","exited":true}]}' ;;
+    absent) echo '{"sessions":[{"terminalId":"t9","exited":false}]}' ;; esac ;;
+esac
+C
+  chmod +x "$t/cli"
+  BOSS_HOST=m-7 BOSS_HOST_CLI=$t/cli BOSS_BIN=$t/none BOSS_WATCH_POLL_S=0 BOSS_WATCH_POLLS=${2:-2} "$S" w1 t1 2>/dev/null | head -1; rm -rf "$t"; }
+for c in "killed TIMEOUT" "alive TIMEOUT" "exited TERMINAL GONE (session ended or host restarted)" "absent TERMINAL GONE (session ended or host restarted)"; do
+  got=$(gone "${c%% *}"); if [ "$got" = "${c#* }" ]; then echo "ok   empty read, terminal ${c%% *} -> $got"; else echo "FAIL empty read, terminal ${c%% *}: want '${c#* }', got '$got'"; fail=1; fi; done
+got=$(gone killed 3); case "$got" in "TERMINAL UNREADABLE"*) echo "ok   9 failed reads in a row -> $got";; *) echo "FAIL 9 failed reads: got '$got'"; fail=1;; esac
 # The transcript read is pinned to the watched agent's own session, and --task drops another task's envelope.
 # pin <polls> <what happens at poll 3> [<watch.sh args after the terminal>]: the watcher's output (first stdout line, then "stderr: ..." lines);
 # NOREG=1 leaves the worker out of the session registry; CREATED=<ms> is the terminal's createdAt (default 1000000, before the worker's

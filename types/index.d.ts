@@ -42,7 +42,8 @@ export type Worker = {
   boss?: string
 }
 export type TaskProgress = { done: number; total: number; current: string; at: number }
-export type Watcher = { ws: string; term: string; ageS: number; stale: boolean }
+/** stale: no beat (a touch of its file each poll) for 2 min, never its age; rearms: how often it re-armed itself after a pass timed out */
+export type Watcher = { ws: string; term: string; ageS: number; beatS: number; stale: boolean; rearms: number }
 export type Pr = {
   /** owner/repo */
   repo: string

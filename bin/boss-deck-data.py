@@ -73,9 +73,9 @@ DONE_COMMENT = re.compile(r"(^|\n)[ \t>`]*(?:<!--[ \t]*)?BOSS_WORKER_DONE\s+task
 # A boss refreshes every minute; past this its heartbeat age shows (bosskit.live drops it after STALE_S).
 BOSS_STALE_S = 300
 STATE_LINES = 3  # a domain boss's state file, in its details
-# ponytail: a watcher is "stale" by age or an idle worker; a real liveness probe would read the terminal
-STALE_AGE_S = 7200
-IDLE_STALE_S = 1800
+# A watcher touches its own file every poll (20 s sleep plus its CLI calls); stale when that beat stops, never by age: a live
+# watcher runs up to 3 h a pass and its idle fallback waits up to 45 min.
+WATCH_BEAT_STALE_S = 120
 # Worker mode: rows per section, and the event stages DELIVERED lists ("msg" goes to FROM BOSS instead).
 DELIVERED_ROWS = 5
 MSG_ROWS = 10
@@ -206,21 +206,30 @@ def repo_tag(repo, aliases=None):
 
 
 def watchers(cache):
-    """Armed watchers: the files `boss-host watch` leaves in cache/watchers/, one per live process; a dead one's file is removed."""
+    """Armed watchers: the files `boss-host watch` leaves in cache/watchers/, one per live process; a dead one's file is removed.
+    beatS: since the watcher last touched its file (its beat); rearms: how often it re-armed itself after a pass timed out."""
     d = os.path.join(cache, "watchers")
     found = []
+    now = int(time.time())
     for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not f.endswith(".json"):
+            continue  # watch.sh's <pid>.json.tmp, staging a re-arm count: never read or delete it mid-write
         path = os.path.join(d, f)
         try:
             w = json.load(open(path))
             os.kill(int(w["pid"]), 0)
+            mtime = os.path.getmtime(path)
+        except FileNotFoundError:
+            continue  # it finished and removed its file mid-listing
         except (OSError, ValueError, KeyError, TypeError):
             try:
                 os.remove(path)
             except OSError:
                 pass
             continue
-        found.append({"ws": str(w["ws"]), "term": str(w.get("term") or ""), "ageS": max(0, int(time.time()) - int(w.get("at") or 0))})
+        beat_s = max(0, now - int(mtime))
+        found.append({"ws": str(w["ws"]), "term": str(w.get("term") or ""), "ageS": max(0, now - int(w.get("at") or 0)),
+                      "beatS": beat_s, "stale": beat_s > WATCH_BEAT_STALE_S, "rearms": int(w.get("rearms") or 0)})
     return found
 
 
@@ -588,7 +597,7 @@ def attention(workers, armed, prs):
             items.append({"level": "check", "text": f"{w['name']}: idle, {w['task']} has no watcher"})
     for w in armed:
         if w["stale"]:
-            items.append({"level": "check", "text": f"watcher {w['ws'][:8]} stale ({w['ageS'] // 60}m)"})
+            items.append({"level": "check", "text": f"watcher {w['ws'][:8]} stale (no beat for {w['beatS'] // 60}m)"})
     for p in prs:
         tag = f"#{p['num']}" if p.get("primary") else f"{p['repo']}#{p['num']}"
         if p.get("unsynced"):
@@ -1122,10 +1131,6 @@ def main():
                              ledger_terms(os.path.join(ctx.pdir, cfg.get("ledger", "ledger.md")), ctx.workspace[:8]) if ctx.workspace else {},
                              first_seen, time.time())
     bosskit.save_json(sessions_path, first_seen)
-    states = {w["ws"]: w["state"] for w in everyone}
-    for w in armed:
-        idle = states.get(w["ws"][:8]) not in ("working", None)
-        w["stale"] = w["ageS"] > STALE_AGE_S or (idle and w["ageS"] > IDLE_STALE_S)
     try:
         now_lines = open(os.path.join(ctx.bdir, "next.txt")).read().strip().splitlines()
         now_line = now_lines[0][:120]
