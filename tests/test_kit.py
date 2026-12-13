@@ -3189,7 +3189,7 @@ class LedgerCells(Home):
         reg = {self.BOSS: {"project": "widgets", "heartbeat": time.time()}}
         self.assertEqual(self.deck.worker_boss(reg, "widgets", "bbbbbbbb"), self.BOSS)  # a worker finds its boss by the prefix too
 
-    def test_the_boss_deck_keeps_prefix_and_malformed_rows_and_drops_another_bosses(self):
+    def test_the_boss_deck_keeps_prefix_and_malformed_rows_and_lists_another_bosses_under_it_uncounted(self):
         os.environ["BOSS_PROJECT"] = "widgets"
         open(os.path.join(self.wt, "CLAUDE.local.md"), "w").write("# Boss workspace\n")
         ids = {n: f"{n * 8}-0000-4000-8000-00000000000{i}" for i, n in enumerate("acd", 1)}
@@ -3200,7 +3200,11 @@ class LedgerCells(Home):
                                   for n, i in ids.items()]}, open(os.path.join(self.fixdir, "snapshot.json"), "w"))
         json.dump([], open(os.path.join(self.fixdir, "prs.json"), "w"))
         d = deck_json(self.wt, {**stub_tools(self.tmp, self.fixdir), "FAKE_SESSION": self.BOSS})
-        self.assertEqual(sorted(w["name"] for w in d["workers"]), ["ws-a", "ws-c"])
+        # The pane nests each worker under its Boss cell; another boss's worker is listed but never this boss's to count.
+        self.assertEqual(sorted((w["name"], w["boss"]) for w in d["workers"]), [("ws-a", "bbbbbbbb"), ("ws-c", ""), ("ws-d", "eeeeeeee")])
+        beat = bosskit.registry(self.home)[self.BOSS]
+        self.assertEqual(beat["working"], 2)
+        self.assertFalse(any("ws-d" in a["text"] for a in d["attention"]))
 
 
 class ReviewFixes(Home):

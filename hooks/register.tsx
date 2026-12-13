@@ -33,6 +33,8 @@ const deck = atom({ plugin: 'boss', key: 'deck' } as const, null, { shape: 'deck
 const peek = atom({ plugin: 'boss', key: 'peek' } as const, null, { shape: 'peek-4' })
 const mine = atom({ plugin: 'boss', key: 'mine' } as const, null, { shape: 'mine-3' })
 const live = atom({ plugin: 'boss', key: 'live' } as const, null, { shape: 'live-1' })
+// Boss groups the user opened (true) or closed (false); unset, this session's boss is open and the others closed.
+const fold = atom({ plugin: 'boss', key: 'fold' } as const, null, { shape: 'fold-1' })
 // Which pane this session draws: the boss's, a dispatched worker's own, or none. session.start sets it again on a reload.
 let role: 'boss' | 'worker' | undefined
 let workerShown = false
@@ -443,27 +445,44 @@ export const register: Register = on => {
     const cutoff = (now - STALE_PR_DAYS * 86400) * 1000
     const isStale = (p: Pr) => !!p.updated && Date.parse(p.updated) < cutoff
     const stale = loose.filter(isStale)
-    // Active workspaces first, then the idle ones, then the PR-only rows. Row order is hotkey order.
-    const workers = [...d.workers].sort((a, b) => rank(a) - rank(b))
-    const active = workers.filter(isActive).length
+    // Live workers first, then idle ones, then stale drafts and conflicts; done today last. Row order is hotkey order.
+    const stuck = (w: Worker) => !isActive(w) && w.stage !== 'done' && !!w.pr && (w.pr.draft || !!w.pr.conflicts || w.pr.merge === 'CONFLICTING')
+    const workers = [...d.workers].sort((a, b) => rank(a) + (stuck(a) ? 10 : 0) - rank(b) - (stuck(b) ? 10 : 0))
     type Item = { key: string; row: Row; load: () => Promise<{ rows: Detail[]; links?: ProofLink[] }>; opens: Open[]; asks?: DeckButton[] }
-    const items: Item[] = [
-      ...workers.map(w => ({ key: `w-${w.ws}`, row: workerRow(w, now), load: () => workerPeek($, w), opens: [...openWs(w.id), ...openGh(w.pr?.url)], asks: buttons(d.workerButtons, w) })),
-      ...loose
-        .filter(p => !isStale(p))
-        .map(p => ({ key: `p-${p.repo}-${p.num}`, row: prRow(p, now), load: async () => ({ rows: await prView($, p), links: p.proof }), opens: openGh(p.url) })),
-    ]
-    const bosses: Item[] = (d.bosses ?? []).map((b: Boss) => ({
-      key: `b-${b.id}`, row: bossRow(b, now), load: async () => ({ rows: bossDetails(b, now), links: pageLinks(b.pages) }), opens: openWs(b.workspace),
-    }))
+    const workerItem = (w: Worker): Item => ({ key: `w-${w.ws}`, row: workerRow(w, now), load: () => workerPeek($, w), opens: [...openWs(w.id), ...openGh(w.pr?.url)], asks: buttons(d.workerButtons, w) })
+    const prItems: Item[] = loose
+      .filter(p => !isStale(p))
+      .map(p => ({ key: `p-${p.repo}-${p.num}`, row: prRow(p, now), load: async () => ({ rows: await prView($, p), links: p.proof }), opens: openGh(p.url) }))
 
-    // One quiet line per row, never wrapping: the mark, then the whole row is a button that expands it.
+    // One tree: each boss a header, its workers (its ledger rows' Boss cell) under it; rows naming no live boss under
+    // "unowned" last. A row naming no boss is the only boss's while there is one, as the ledger has always read it.
+    const bossList = d.bosses ?? []
+    const ownerOf = (cell?: string) => (cell ? bossList.find(b => b.id === cell || b.id.slice(0, 8) === cell) : bossList.length === 1 ? bossList[0] : undefined)
+    const me = bossList.find(b => b.me)
+    const hiddenIn = (b?: Boss) =>
+      d.hiddenBy ? Object.entries(d.hiddenBy).reduce((n, [cell, k]) => n + (ownerOf(cell) === b ? k : 0), 0) : b === me ? (d.workersHidden ?? 0) : 0
+    // The PR-only rows are this boss's tracked PRs: they close its group.
+    const group = (b?: Boss) => ({ b, items: [...workers.filter(w => ownerOf(w.boss) === b).map(workerItem), ...(b === me ? prItems : [])], hidden: hiddenIn(b) })
+    const groups = [...bossList.map(group), group(undefined)].filter(g => g.b || g.items.length || g.hidden)
+    const folds = (await read($, fold)) ?? {}
+    const isOpen = (b?: Boss) => (b ? (folds[b.id] ?? b.me) : (folds[''] ?? true))
+    let hotkeys = 0
+
+    const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
+    // One quiet line per row, never wrapping: the mark, then the whole row is a button that expands it. A long last part
+    // (a worker's last message) is cut at the pane's edge; the whole of it shows in a card while the pointer is on the row.
     const row = (it: Item, hotkey?: number) => {
       const r = it.row
       const open = shown?.key === it.key
       const nameW = hotkey ? 15 : 18
+      const full = r.parts.at(-1)?.text ?? ''
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" key={`row-${it.key}`}>
+          {flat(full).length > 40 && (
+            <Box position="absolute" bottom={1} left={4} display="none" hover={{ display: 'flex' }} borderStyle="round" paddingX={1}>
+              <Text wrap="wrap">{full}</Text>
+            </Box>
+          )}
           <Box flexDirection="row">
             {cell(2, text(r.mark, r.dim && !r.markColor, r.markColor))}
             {/* A hotkey's "1: " takes 3 of the name's 18 cells. */}
@@ -475,7 +494,7 @@ export const register: Register = on => {
                   {r.parts
                     .filter(p => p.text)
                     .map((p, n) => (
-                      <Text color={p.color}>{(n ? ' · ' : '') + p.text}</Text>
+                      <Text color={p.color}>{(n ? ' · ' : '') + flat(p.text)}</Text>
                     ))}
                 </Text>
               </Button>,
@@ -523,12 +542,44 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {section('bosses', `${bosses.length} boss${bosses.length === 1 ? '' : 'es'}`)}
-        {bosses.map(b => row(b))}
-
-        {section('workers', `${active} active · ${items.length - active} idle`)}
-        {items.map((it, i) => row(it, i < 9 ? i + 1 : undefined))}
-        {(d.workersHidden ?? 0) > 0 && text(`+${d.workersHidden} more`, true)}
+        {groups.map(({ b, items, hidden }) => {
+          const key = b?.id ?? ''
+          const open = isOpen(b)
+          const head: Pick<Row, 'name' | 'dim' | 'parts'> = b ? bossRow(b, now) : { name: 'unowned', dim: true, parts: [{ text: `${items.length + hidden} worker${items.length + hidden === 1 ? '' : 's'}` }] }
+          return (
+            <Box flexDirection="column" marginTop={1}>
+              <Box flexDirection="row">
+                {cell(2, text(open ? '▾' : '▸', true))}
+                {rest(
+                  <Button plain key={`boss-${key}`} onPress={() => void update($, fold, cur => ({ ...cur, [key]: !open }))}>
+                    <Text dimColor={head.dim} bold={!!b?.me} wrap="truncate-end">
+                      {head.name.padEnd(18)}
+                      {head.parts
+                        .filter(p => p.text)
+                        .map((p, n) => (
+                          <Text color={p.color}>{(n ? ' · ' : '') + p.text}</Text>
+                        ))}
+                    </Text>
+                  </Button>,
+                )}
+                {b && (
+                  <Box flexShrink={0}>
+                    <Button plain key={`peek-b-${b.id}`} onPress={() => void toggle($, `b-${b.id}`, async () => ({ rows: bossDetails(b, now), links: pageLinks(b.pages) }))}>
+                      <Text color="suggestion">info</Text>
+                    </Button>
+                  </Box>
+                )}
+              </Box>
+              {b && shown?.key === `b-${b.id}` && details(shown.rows, shown.links ?? [], openWs(b.workspace), null)}
+              {open && (
+                <Box flexDirection="column" paddingLeft={2}>
+                  {items.map(it => row(it, hotkeys < 9 ? ++hotkeys : undefined))}
+                  {hidden > 0 && text(`+${hidden} more`, true)}
+                </Box>
+              )}
+            </Box>
+          )
+        })}
         {stale.length > 0 && (
           <Box flexDirection="row" flexWrap="wrap">
             {text(`${stale.length} idle ${STALE_PR_DAYS}d+ `, true)}
