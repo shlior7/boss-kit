@@ -38,6 +38,8 @@ export type Worker = {
   notes?: string[]
   /** the pages its worker published, newest first (<worktree>/.boss-worker/pages.jsonl) */
   pages?: Page[]
+  /** its ledger row's Boss cell (a boss id or its 8-character prefix), '' when the row names none */
+  boss?: string
 }
 export type TaskProgress = { done: number; total: number; current: string; at: number }
 export type Watcher = { ws: string; term: string; ageS: number; stale: boolean }
@@ -121,6 +123,8 @@ export type Deck = {
   workers: Worker[]
   /** workers past config's deck_max_workers, left out of `workers` (the pane says "+N more") */
   workersHidden?: number
+  /** the same, per Boss column cell ('' for rows with none): each boss group's own "+N more" */
+  hiddenBy?: Record<string, number>
   watchers: Watcher[]
   prs: Pr[]
   board: Board
@@ -175,6 +179,6 @@ export type Live = { busy: boolean; turnAt: number; tasks: Task[]; now: string; 
 
 declare module 'claude-code' {
   interface PluginState {
-    'boss': { deck: Shaped<Deck | null>; peek: Shaped<Peek | null>; mine: Shaped<WorkerDeck | null>; live: Shaped<Live | null> }
+    'boss': { deck: Shaped<Deck | null>; peek: Shaped<Peek | null>; mine: Shaped<WorkerDeck | null>; live: Shaped<Live | null>; fold: Shaped<Record<string, boolean> | null> }
   }
 }

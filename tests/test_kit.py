@@ -3189,7 +3189,7 @@ class LedgerCells(Home):
         reg = {self.BOSS: {"project": "widgets", "heartbeat": time.time()}}
         self.assertEqual(self.deck.worker_boss(reg, "widgets", "bbbbbbbb"), self.BOSS)  # a worker finds its boss by the prefix too
 
-    def test_the_boss_deck_keeps_prefix_and_malformed_rows_and_drops_another_bosses(self):
+    def test_the_boss_deck_keeps_prefix_and_malformed_rows_and_lists_another_bosses_under_it_uncounted(self):
         os.environ["BOSS_PROJECT"] = "widgets"
         open(os.path.join(self.wt, "CLAUDE.local.md"), "w").write("# Boss workspace\n")
         ids = {n: f"{n * 8}-0000-4000-8000-00000000000{i}" for i, n in enumerate("acd", 1)}
@@ -3200,7 +3200,49 @@ class LedgerCells(Home):
                                   for n, i in ids.items()]}, open(os.path.join(self.fixdir, "snapshot.json"), "w"))
         json.dump([], open(os.path.join(self.fixdir, "prs.json"), "w"))
         d = deck_json(self.wt, {**stub_tools(self.tmp, self.fixdir), "FAKE_SESSION": self.BOSS})
-        self.assertEqual(sorted(w["name"] for w in d["workers"]), ["ws-a", "ws-c"])
+        # The pane nests each worker under its Boss cell; another boss's worker is listed but never this boss's to count.
+        self.assertEqual(sorted((w["name"], w["boss"]) for w in d["workers"]), [("ws-a", "bbbbbbbb"), ("ws-c", ""), ("ws-d", "eeeeeeee")])
+        beat = bosskit.registry(self.home)[self.BOSS]
+        self.assertEqual(beat["working"], 2)
+        self.assertFalse(any("ws-d" in a["text"] for a in d["attention"]))
+
+    OTHER = "eeeeeeee-0000-4000-8000-000000000005"
+
+    def foreign(self, rows, prs=()):
+        """This boss (BOSS) and another live boss (OTHER) of the project; *rows* are (workspace prefix, Boss cell), each
+        workspace idle on branch fix/<prefix>. Returns the deck."""
+        os.environ["BOSS_PROJECT"] = "widgets"
+        open(os.path.join(self.wt, "CLAUDE.local.md"), "w").write("# Boss workspace\n")
+        self.rows(*(f"| 2026-01-02 | fix-{i}: x | {ws} | mid | DISPATCHED | | {boss} |\n" for i, (ws, boss) in enumerate(rows)))
+        ids = {ws: f"{ws}-0000-4000-8000-00000000000{i}" for i, (ws, _) in enumerate(rows)}
+        json.dump({"workspaces": [{"id": i, "name": f"ws-{ws[:2]}", "branch": f"fix/{ws}", "terminals": [{"id": "t", "agent": {"state": "idle"}}]}
+                                  for ws, i in ids.items()]}, open(os.path.join(self.fixdir, "snapshot.json"), "w"))
+        json.dump(list(prs), open(os.path.join(self.fixdir, "prs.json"), "w"))
+        json.dump({self.OTHER: {"project": "widgets", "workspace": "ws-other", "heartbeat": time.time()}}, open(os.path.join(self.home, "bosses.json"), "w"))
+        return deck_json(self.wt, {**stub_tools(self.tmp, self.fixdir), "FAKE_SESSION": self.BOSS})
+
+    def test_another_bosses_worker_takes_its_stage_from_that_bosses_events(self):
+        # The other boss logged DONE for its worker: the deck reads it as "checking", not as idle working.
+        bdir = os.path.join(self.home, "widgets", "bosses", self.OTHER)
+        os.makedirs(bdir, exist_ok=True)
+        open(os.path.join(bdir, "events.jsonl"), "w").write(json.dumps({"at": int(time.time()), "ws": "dddddddd", "stage": "done"}) + "\n")
+        d = self.foreign([("aaaaaaaa", "bbbbbbbb"), ("dddddddd", "eeeeeeee")])
+        self.assertEqual({w["ws"]: w["stage"] for w in d["workers"]}, {"aaaaaaaa": "working", "dddddddd": "checking"})
+
+    def test_another_bosses_pr_stays_on_its_row_and_raises_nothing_here(self):
+        red = {"number": 9, "title": "x", "isDraft": False, "headRefName": "fix/dddddddd", "baseRefName": "main",
+               "statusCheckRollup": [{"name": "ci", "conclusion": "FAILURE"}]}
+        d = self.foreign([("aaaaaaaa", "bbbbbbbb"), ("dddddddd", "eeeeeeee")], [red])
+        self.assertEqual(next(w for w in d["workers"] if w["ws"] == "dddddddd")["pr"]["num"], 9)
+        self.assertFalse(any("CI red" in a["text"] for a in d["attention"]))
+        self.assertEqual(bosskit.registry(self.home)[self.BOSS]["forYou"], 0)
+
+    def test_the_cap_holds_per_boss_group_a_full_id_and_its_prefix_are_one_group(self):
+        json.dump({"deck_max_workers": 1}, open(os.path.join(self.home, "config.json"), "w"))
+        d = self.foreign([("aaaaaaaa", "bbbbbbbb"), ("dddddddd", self.OTHER), ("ffffffff", "eeeeeeee")])
+        other = [w for w in d["workers"] if w["boss"] in (self.OTHER, "eeeeeeee")]
+        self.assertEqual((len(other), d["hiddenBy"]), (1, {self.OTHER: 1}))  # one row and "+1 more", not two rows
+        self.assertEqual(other[0]["boss"], {"dddddddd": self.OTHER, "ffffffff": "eeeeeeee"}[other[0]["ws"]])  # the raw cell stays
 
 
 class ReviewFixes(Home):

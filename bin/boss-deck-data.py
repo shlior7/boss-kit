@@ -755,12 +755,20 @@ def worker_boss(reg, project, named):
     return live[0][0] if live else ""
 
 
-def project_events(pdir, ws):
-    """Workspace *ws*'s events from every boss of the project, oldest first."""
+def project_events(pdir, ws=None):
+    """Workspace *ws*'s events (every workspace's when None) from every boss of the project, oldest first."""
     bdirs = os.path.join(pdir, "bosses")
     evs = [e for b in (sorted(os.listdir(bdirs)) if os.path.isdir(bdirs) else []) for e in bosskit.events(os.path.join(bdirs, b))
-           if e["ws"][:8] == ws[:8]]
+           if ws is None or e["ws"][:8] == ws[:8]]
     return sorted(evs, key=lambda e: e["at"])
+
+
+def owner_of(cell, ids):
+    """The boss group a row's Boss cell lands in, as the pane draws it: the id among *ids* it names (in full or by its
+    8-character prefix); an empty cell is the only boss's while there is one; anything else is '' (unowned)."""
+    if not cell:
+        return ids[0] if len(ids) == 1 else ""
+    return next((i for i in ids if cell in (i, i[:8])), "")
 
 
 def hm(at):
@@ -1041,8 +1049,8 @@ def main():
     pr_rows = prs(cfg, ctx.cache, "--fresh" in sys.argv)
     for p in pr_rows:
         p["tag"] = repo_tag(p["repo"], cfg.get("repo_aliases"))
-    evs = {}
-    for e in bosskit.events(ctx.bdir):
+    evs = {}  # every boss's events: another boss's worker takes its stage from what that boss logged
+    for e in project_events(ctx.pdir):
         evs.setdefault(e["ws"][:8], []).append(e)
     # Name, branch and PR tag of each workspace seen, so an archived one still reads right as done today.
     seen_path = os.path.join(ctx.cache, "workspaces.json")
@@ -1053,8 +1061,7 @@ def main():
     today = day_start(time.time())
     workers, done = [], []
     for prefix, (task, status, date, proof, boss, text) in list(tasks.items()):
-        if not is_mine(boss, ctx.bid):
-            continue  # another boss's dispatch
+        # Another boss's dispatch is listed too, under that boss in the pane, but never counts toward this boss's attention.
         if ctx.workspace and prefix == ctx.workspace[:8]:
             continue  # this boss's own workspace (a research or ops session's row): sessions below, never a worker
         w = by_prefix.get(prefix)
@@ -1064,7 +1071,7 @@ def main():
         old = seen.get(prefix, {})
         info = w or {}
         tags = info["tags"] if w else old.get("tags", [])
-        if not in_folder(tags, folder):
+        if is_mine(boss, ctx.bid) and not in_folder(tags, folder):
             continue  # another folder's workspace: its domain boss's, or the main boss's
         agents = [t for t in (w or {}).get("terminals", []) if t.get("agent")]
         agent_states = [t["agent"].get("state") for t in agents]
@@ -1075,7 +1082,7 @@ def main():
             "task": task, "taskText": text, "ledger": status, "date": date, "state": state, "watched": prefix in watched,
             "proof": proof, "prTag": old.get("prTag", ""), "tags": tags,
             "tasks": read_status(info.get("worktree", "")), "notes": notes_tail(info.get("worktree", ""), BOSS_NOTE_ROWS),
-            "pages": worker_pages(info.get("worktree", "")),
+            "pages": worker_pages(info.get("worktree", "")), "boss": boss,
         })
     deadline = time.time() + HEAD_BUDGET_S
     join(workers, pr_rows, lambda b: head_pr(cfg, ctx.cache, b, "--fresh" in sys.argv, deadline))
@@ -1084,10 +1091,21 @@ def main():
         armed = [w for w in armed if w["ws"][:8] in kept]
         pr_rows = [p for p in pr_rows if p.get("ws")]
     workers = lanes(workers, done, evs, today)
-    everyone = workers  # the attention lines, counts and watcher staleness cover hidden workers too
-    workers, hidden = cap_workers(workers, cfg.get("deck_max_workers"))
+    # the attention lines, counts and watcher staleness cover this boss's hidden workers too, never another boss's
+    everyone = [w for w in workers if is_mine(w["boss"], ctx.bid)]
+    # another boss's PR stays on its worker's row but raises nothing here (its CI, its forYou count)
+    theirs = {w["ws"] for w in workers if not is_mine(w["boss"], ctx.bid)}
+    # the cap holds per boss group, the one the pane draws: a full id and its prefix are one group
+    ids = list(dict.fromkeys([b["id"] for b in bosses(bosskit.registry(ctx.home), ctx.name, ctx.bid, ctx.pdir, workspace=ctx.workspace, wt=ctx.worktree)] + [ctx.bid]))
+    shown, hidden_by = [], {}
+    for owner in dict.fromkeys(owner_of(w["boss"], ids) for w in workers):  # each group has its own "+N more"
+        s, n = cap_workers([w for w in workers if owner_of(w["boss"], ids) == owner], cfg.get("deck_max_workers"))
+        shown += s
+        if n:
+            hidden_by[owner] = n
+    workers, hidden = shown, sum(hidden_by.values())
     deadline, unread = time.time() + PAGES_BUDGET_S, 0
-    for w in workers:  # the listed rows only: a hidden worker's pages are never shown
+    for w in [w for w in workers if is_mine(w["boss"], ctx.bid)]:  # this boss's listed rows only: no host call for another's
         listed, failed = host_pages(host, cfg, ctx.cache, w.get("id"), "--fresh" in sys.argv, deadline)
         w["pages"], unread = merge_pages(w["pages"], listed), unread + failed
     for w in everyone:
@@ -1121,7 +1139,7 @@ def main():
     except (OSError, IndexError):
         pass
     box = mail(ctx.inbox)
-    todo = attention([w for w in everyone if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
+    todo = attention([w for w in everyone if w["stage"] != "done"], armed, [p for p in pr_rows if (p.get("ws") or "")[:8] not in theirs]) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
     if unread:
         todo.append({"level": "check", "text": f"host pages unreadable for {unread} worker{'s' * (unread > 1)}"})
     working = sum(w["state"] == "working" for w in everyone)
@@ -1134,7 +1152,7 @@ def main():
         "at": int(time.time()), "kit": kit_head(), "me": {"id": ctx.bid, "project": ctx.name}, "next": now_line, "review": review,
         "nextUnlinted": bool(now_line) and bosskit.NEXT_MARK not in now_lines,
         "pagesTo": page_provider(cfg),
-        "attention": todo, "workers": workers, "workersHidden": hidden, "watchers": armed, "prs": pr_rows, "board": board(cfg, bosskit.tracker_snapshot(ctx)),
+        "attention": todo, "workers": workers, "workersHidden": hidden, "hiddenBy": hidden_by, "watchers": armed, "prs": pr_rows, "board": board(cfg, bosskit.tracker_snapshot(ctx)),
         "others": others(bosskit.registry(ctx.home), ctx.bid, workspace=ctx.workspace, wt=ctx.worktree), "mail": box,
         "bosses": bosses(bosskit.registry(ctx.home), ctx.name, ctx.bid, ctx.pdir, workspace=ctx.workspace, wt=ctx.worktree, sessions=sessions),
         "lessonsNew": lessons_new(ctx.home, ctx.bdir, "--session-start" in sys.argv),
