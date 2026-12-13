@@ -479,7 +479,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" key={`row-${it.key}`}>
           {flat(full).length > 40 && (
-            <Box position="absolute" bottom={1} left={4} display="none" hover={{ display: 'flex' }} borderStyle="round" paddingX={1}>
+            <Box position="absolute" bottom={1} left={4} right={0} display="none" hover={{ display: 'flex' }} borderStyle="round" paddingX={1} backgroundColor="inverseText">
               <Text wrap="wrap">{full}</Text>
             </Box>
           )}
@@ -487,16 +487,19 @@ export const register: Register = on => {
             {cell(2, text(r.mark, r.dim && !r.markColor, r.markColor))}
             {/* A hotkey's "1: " takes 3 of the name's 18 cells. */}
             {rest(
+              // A Box child makes the Button a block, whose Text truncates at the pane's edge (a plain label wraps).
               <Button plain key={`peek-${it.key}`} hotkey={hotkey ? String(hotkey) : undefined} onPress={() => void toggle($, it.key, it.load)}>
-                <Text dimColor={r.dim} bold={open} wrap="truncate-end">
-                  {r.name.slice(0, nameW - 2).padEnd(nameW)}
-                  {r.tag && r.tag.slice(0, 8).padEnd(10)}
-                  {r.parts
-                    .filter(p => p.text)
-                    .map((p, n) => (
-                      <Text color={p.color}>{(n ? ' · ' : '') + flat(p.text)}</Text>
-                    ))}
-                </Text>
+                <Box>
+                  <Text dimColor={r.dim} bold={open} wrap="truncate-end">
+                    {r.name.slice(0, nameW - 2).padEnd(nameW)}
+                    {r.tag && r.tag.slice(0, 8).padEnd(10)}
+                    {r.parts
+                      .filter(p => p.text)
+                      .map((p, n) => (
+                        <Text color={p.color}>{(n ? ' · ' : '') + flat(p.text)}</Text>
+                      ))}
+                  </Text>
+                </Box>
               </Button>,
             )}
           </Box>
@@ -552,14 +555,16 @@ export const register: Register = on => {
                 {cell(2, text(open ? '▾' : '▸', true))}
                 {rest(
                   <Button plain key={`boss-${key}`} onPress={() => void update($, fold, cur => ({ ...cur, [key]: !open }))}>
-                    <Text dimColor={head.dim} bold={!!b?.me} wrap="truncate-end">
-                      {head.name.padEnd(18)}
-                      {head.parts
-                        .filter(p => p.text)
-                        .map((p, n) => (
-                          <Text color={p.color}>{(n ? ' · ' : '') + p.text}</Text>
-                        ))}
-                    </Text>
+                    <Box>
+                      <Text dimColor={head.dim} bold={!!b?.me} wrap="truncate-end">
+                        {head.name.padEnd(18)}
+                        {head.parts
+                          .filter(p => p.text)
+                          .map((p, n) => (
+                            <Text color={p.color}>{(n ? ' · ' : '') + p.text}</Text>
+                          ))}
+                      </Text>
+                    </Box>
                   </Button>,
                 )}
                 {b && (
