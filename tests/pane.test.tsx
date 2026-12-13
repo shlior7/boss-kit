@@ -9,8 +9,8 @@ const PR57 = { ...pr, title: 'fix(login): rate-limit attempts', repo: 'acme/widg
 const DECK: Deck = {
   at: 0, next: '', attention: [], watchers: [], board: { mine: 2, p1: 1, inProgress: 1 },
   workers: [
-    { ws: '1a2b3c4d', id: 'ws-1', term: 't', name: 'api', branch: 'b', task: 'retry-43', taskText: 'retry-43 (queued after fix-42)', ledger: 'QUEUED', date: '', state: 'working', watched: false, proof: [], stage: 'working', since: 0 },
-    { ws: '5e6f7a8b', id: 'ws-2', term: 't', name: 'web-login', branch: 'c', task: 'fix-57', ledger: 'READY', date: '', state: 'idle', watched: false, proof: [{ label: 'page', url: 'https://example.com/page' }, { label: 'demo', url: 'https://example.com/run.mp4' }], stage: 'review', since: 0, prTag: '#57', pr: PR57 },
+    { ws: '1a2b3c4d', id: 'ws-1', term: 't', name: 'api', branch: 'b', task: 'retry-43', taskText: 'retry-43 (queued after fix-42)', ledger: 'QUEUED', date: '', state: 'working', watched: false, proof: [], stage: 'working', since: 0, boss: 'ws-me' },
+    { ws: '5e6f7a8b', id: 'ws-2', term: 't', name: 'web-login', branch: 'c', task: 'fix-57', ledger: 'READY', date: '', state: 'idle', watched: false, proof: [{ label: 'page', url: 'https://example.com/page' }, { label: 'demo', url: 'https://example.com/run.mp4' }], stage: 'review', since: 0, prTag: '#57', pr: PR57, boss: 'ws-me' },
   ],
   prs: [
     { ...pr, repo: 'acme/widgets', primary: true, num: 7, head: 'a', tag: 'w' } as Deck['prs'][0],
@@ -35,7 +35,7 @@ async function asBoss($: { session: { start: (e: { cwd: string; surface: 'termin
   await $.session.start({ cwd: '/w/boss', surface: 'terminal', isInteractive: true })
 }
 
-test('the pane passes its workspace, and draws its inbox, its bosses, one WORKERS section and the board', async ($, on) => {
+test('the pane passes its workspace, and draws its inbox, its boss tree and the board', async ($, on) => {
   const runs: string[][] = []
   mock.clock(on)
   on('session.cwd', async () => ({ value: '/w/boss' }))
@@ -57,17 +57,16 @@ test('the pane passes its workspace, and draws its inbox, its bosses, one WORKER
   expect(texts).toContain('gadgets: is #42 safe?')
   expect(texts.some(t => /gadgets · \d+ working/.test(t ?? ''))).toBe(false)  // other bosses are not listed
   const row = (start: string) => texts.find(t => (t ?? '').startsWith(start))?.replace(/ +/g, ' ')
-  // exactly two sections between the inbox and the footer; the lanes and PULL REQUESTS are gone
-  expect(texts.filter(t => /^[A-Z ]+$/.test(t ?? ''))).toEqual(['INBOX', 'BOSSES', 'WORKERS'])
-  expect(texts).toContain('2 bosses')
-  expect(row('main (this)')).toBe('main (this) 1 working · 0 for you')
-  expect(row('checkout')).toBe('checkout 1 working · 2 for you')
+  // no section headings past the inbox: one boss tree
+  expect(texts.filter(t => /^[A-Z ]+$/.test(t ?? ''))).toEqual(['INBOX'])
+  // quiet: no zero counts, no separators
+  expect(row('main (this)')).toBe('main (this) 1 working')
+  expect(row('checkout')).toBe('checkout 1 working 2 for you')
   // active first, then idle, then the PRs no workspace owns; a joined PR is not repeated
-  expect(texts).toContain('1 active · 3 idle')
   const order = texts.filter(t => /^(api|web-login|#7|ws#42) /.test(t ?? '')).map(t => t?.split(' ')[0])
   expect(order).toEqual(['api', 'web-login', '#7', 'ws#42'])
-  expect(row('web-login')).toBe('web-login #57 in review · waiting on review')
-  expect(row('ws#42')).toBe('ws#42 — open')
+  expect(row('web-login')).toBe('web-login #57 in review waiting on review')
+  expect(row('ws#42')).toBe('ws#42 open')
   expect(texts.some(t => (t ?? '').startsWith('#57'))).toBe(false)
   expect(texts.some(t => /queued after/.test(t ?? ''))).toBe(false)
   // its accordion: the workspace's history and next, the PR's rows, then one link row (the ledger's and the PR's proof,
@@ -77,7 +76,9 @@ test('the pane passes its workspace, and draws its inbox, its bosses, one WORKER
   const from = open.indexOf('next')
   expect(open.slice(from, from + 4)).toEqual(['next', 'reviewer: review #57', 'pr', 'rate-limit attempts'])
   expect(open.filter(t => t.endsWith('↗'))).toEqual(['page ↗', 'demo ↗', 'open workspace ↗', 'open on GitHub ↗'])
-  expect(texts).toContain('tracker: 2 mine · 1 P0/P1 · 1 in progress')
+  // one dim footer line: the tracker, then the data's age; no "press a row" hint
+  expect(texts.filter(t => (t ?? '').startsWith('tracker:'))).toEqual(['tracker: 2 mine · 1 P0/P1 · 1 in progress · 0s ago'])
+  expect(texts).not.toContain('press a row for details')
   // this boss's own workspace is never a worker; its other agent sessions sit in its BOSSES accordion
   await ui.press({ key: 'peek-b-ws-me' })
   const sess = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
@@ -131,7 +132,7 @@ test('the boss pane shows an attention line once the kit on disk moves past the 
   await run()
   const after = await texts()
   expect(after).toContain('kit updated · restart: claude --continue')
-  expect(after.find(t => t.startsWith('web-login'))?.replace(/ +/g, ' ')).toBe('web-login #57 in review · 3 behind main · waiting on review')
+  expect(after.find(t => t.startsWith('web-login'))?.replace(/ +/g, ' ')).toBe('web-login #57 in review 3 behind main waiting on review')
 })
 
 test('a boss button submits exactly its configured prompt to the session, once, and toasts it; a worker button fills its fields', async ($, on) => {
@@ -232,4 +233,76 @@ test('workers the deck left out past its cap show as one "+N more" line', async 
 
 test('no "+N more" line when no worker is hidden', async ($, on) => {
   expect(await moreLines($, on, DECK)).toEqual([])
+})
+
+const W = DECK.workers[0]!
+const NESTED: Deck = {
+  ...DECK,
+  workers: [
+    ...DECK.workers,
+    { ...W, ws: 'c0c0c0c0', id: 'ws-c', name: 'co-cart', task: 'cart-9', boss: 'ws-co' },
+    { ...W, ws: 'f0f0f0f0', id: 'ws-f', name: 'orphan', task: 'old-1', state: 'idle', boss: '' },
+  ],
+}
+const mountDeck = async ($: Parameters<TestBody>[0], on: On, deck: Deck) => {
+  mock.clock(on)
+  on('session.cwd', async () => ({ value: '/w/boss' }))
+  on('ui.open', async () => ({ value: { isPlaced: true as const } }))
+  on('process.run', async (_$, e) => (e.argv.includes('boss-host-session') ? out(SESSION) : out(deck)))
+  await asBoss($, on)
+  await $.command.run({ command: 'boss-deck', args: '' } as Parameters<typeof $.command.run>[0])
+  const ui = await $.ui.mount({ plugin: 'boss', surface: 'terminal', component: 'Pane', requestId: 'boss-deck', props: {} as never })
+  const lines = async () => (await ui.findAll({ type: 'Text' })).map(t => (t.text ?? '').replace(/ +/g, ' ').trim())
+  return { ui, lines }
+}
+/** The first word of each boss header and worker row, in drawn order. */
+const tree = (ls: string[]) => ls.filter(t => /^(main|checkout|unowned|api|web-login|co-cart|orphan|#7|ws#42)\b/.test(t)).map(t => t.split(' ')[0])
+
+test('one tree: each worker sits under the boss in its Boss column, unknown ones under "unowned" last; no BOSSES table', async ($, on) => {
+  const { lines } = await mountDeck($, on, NESTED)
+  const ls = await lines()
+  expect(ls.filter(t => /^[A-Z ]+$/.test(t))).toEqual(['INBOX'])
+  expect(tree(ls)).toEqual(['main', 'api', 'web-login', '#7', 'ws#42', 'checkout', 'unowned', 'orphan'])
+  expect(ls).toContain('main (this) 1 working')
+  // a collapsed boss is one dim line: its counts only when not zero
+  expect(ls).toContain('checkout 1 working 2 for you')
+})
+
+test('other bosses start collapsed to their header; pressing the header expands and collapses them', async ($, on) => {
+  const { ui, lines } = await mountDeck($, on, NESTED)
+  expect(tree(await lines())).not.toContain('co-cart')
+  await ui.press({ key: 'boss-ws-co' })
+  expect(tree(await lines())).toEqual(['main', 'api', 'web-login', '#7', 'ws#42', 'checkout', 'co-cart', 'unowned', 'orphan'])
+  await ui.press({ key: 'boss-ws-me' })
+  expect(tree(await lines())).toEqual(['main', 'checkout', 'co-cart', 'unowned', 'orphan'])
+  await ui.press({ key: 'boss-ws-co' })
+  expect(tree(await lines())).not.toContain('co-cart')
+})
+
+test('inside a group a done-today worker sorts after every unfinished one, a stuck conflicting draft included', async ($, on) => {
+  const deck: Deck = {
+    ...DECK,
+    workers: [
+      { ...W, ws: 'd0d0d0d0', name: 'shipped', stage: 'done', state: 'idle' },
+      { ...W, ws: 'e0e0e0e0', name: 'stuck', state: 'idle', pr: { ...PR57, draft: true, conflicts: true } },
+    ],
+  }
+  const { lines } = await mountDeck($, on, deck)
+  expect((await lines()).filter(t => /^(shipped|stuck)\b/.test(t)).map(t => t.split(' ')[0])).toEqual(['stuck', 'shipped'])
+})
+
+test('a long multi-line worker message is one truncated line, the whole of it in a hover card', async ($, on) => {
+  const msg = 'BOSS: F14 (the click-to-WhatsApp PR #2045) is MERGED.\nRebase on main, then\n\nre-run the e2e suite ' + 'and more '.repeat(30)
+  const deck: Deck = { ...DECK, workers: [{ ...W, events: [{ at: 0, ws: W.ws, stage: 'working', note: msg, hm: '10:00' }] }] }
+  const { ui } = await mountDeck($, on, deck)
+  const rows = (await ui.findAll({ type: 'Text' })).filter(t => (t.text ?? '').startsWith('api'))
+  expect(rows).toHaveLength(1)
+  expect(rows[0]!.text).not.toContain('\n')
+  expect(rows[0]!.props.wrap).toBe('truncate-end')
+  expect(rows[0]!.text).toContain('BOSS: F14 (the click-to-WhatsApp PR #2045) is MERGED. Rebase on main, then re-run')
+  const cards = (await ui.findAll({ type: 'Box' })).filter(b => b.props.display === 'none')
+  // The kit leaves the surface's `hover` out of props; the engine refused the tree when that hover had no keyed Box.
+  expect(cards).toHaveLength(1)
+  expect(cards[0]!.text.replace(/\s+/g, ' ').trim()).toBe(msg.replace(/\s+/g, ' ').trim())
+  expect((await ui.find({ key: `row-w-${W.ws}` }))?.text).toContain(cards[0]!.text)  // the row's keyed Box scopes the hover
 })
