@@ -447,7 +447,8 @@ export const register: Register = on => {
     const stale = loose.filter(isStale)
     // Live workers first, then idle ones, then stale drafts and conflicts; done today last. Row order is hotkey order.
     const stuck = (w: Worker) => !isActive(w) && w.stage !== 'done' && !!w.pr && (w.pr.draft || !!w.pr.conflicts || w.pr.merge === 'CONFLICTING')
-    const workers = [...d.workers].sort((a, b) => rank(a) + (stuck(a) ? 10 : 0) - rank(b) - (stuck(b) ? 10 : 0))
+    const order = (w: Worker) => (w.stage === 'done' ? 100 : rank(w) + (stuck(w) ? 10 : 0))
+    const workers = [...d.workers].sort((a, b) => order(a) - order(b))
     type Item = { key: string; row: Row; load: () => Promise<{ rows: Detail[]; links?: ProofLink[] }>; opens: Open[]; asks?: DeckButton[] }
     const workerItem = (w: Worker): Item => ({ key: `w-${w.ws}`, row: workerRow(w, now), load: () => workerPeek($, w), opens: [...openWs(w.id), ...openGh(w.pr?.url)], asks: buttons(d.workerButtons, w) })
     const prItems: Item[] = loose

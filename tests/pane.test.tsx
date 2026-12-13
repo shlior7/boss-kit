@@ -279,6 +279,18 @@ test('other bosses start collapsed to their header; pressing the header expands 
   expect(tree(await lines())).not.toContain('co-cart')
 })
 
+test('inside a group a done-today worker sorts after every unfinished one, a stuck conflicting draft included', async ($, on) => {
+  const deck: Deck = {
+    ...DECK,
+    workers: [
+      { ...W, ws: 'd0d0d0d0', name: 'shipped', stage: 'done', state: 'idle' },
+      { ...W, ws: 'e0e0e0e0', name: 'stuck', state: 'idle', pr: { ...PR57, draft: true, conflicts: true } },
+    ],
+  }
+  const { lines } = await mountDeck($, on, deck)
+  expect((await lines()).filter(t => /^(shipped|stuck)\b/.test(t)).map(t => t.split(' ')[0])).toEqual(['stuck', 'shipped'])
+})
+
 test('a long multi-line worker message is one truncated line, the whole of it in a hover card', async ($, on) => {
   const msg = 'BOSS: F14 (the click-to-WhatsApp PR #2045) is MERGED.\nRebase on main, then\n\nre-run the e2e suite ' + 'and more '.repeat(30)
   const deck: Deck = { ...DECK, workers: [{ ...W, events: [{ at: 0, ws: W.ws, stage: 'working', note: msg, hm: '10:00' }] }] }

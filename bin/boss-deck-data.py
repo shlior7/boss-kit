@@ -755,12 +755,20 @@ def worker_boss(reg, project, named):
     return live[0][0] if live else ""
 
 
-def project_events(pdir, ws):
-    """Workspace *ws*'s events from every boss of the project, oldest first."""
+def project_events(pdir, ws=None):
+    """Workspace *ws*'s events (every workspace's when None) from every boss of the project, oldest first."""
     bdirs = os.path.join(pdir, "bosses")
     evs = [e for b in (sorted(os.listdir(bdirs)) if os.path.isdir(bdirs) else []) for e in bosskit.events(os.path.join(bdirs, b))
-           if e["ws"][:8] == ws[:8]]
+           if ws is None or e["ws"][:8] == ws[:8]]
     return sorted(evs, key=lambda e: e["at"])
+
+
+def owner_of(cell, ids):
+    """The boss group a row's Boss cell lands in, as the pane draws it: the id among *ids* it names (in full or by its
+    8-character prefix); an empty cell is the only boss's while there is one; anything else is '' (unowned)."""
+    if not cell:
+        return ids[0] if len(ids) == 1 else ""
+    return next((i for i in ids if cell in (i, i[:8])), "")
 
 
 def hm(at):
@@ -1041,8 +1049,8 @@ def main():
     pr_rows = prs(cfg, ctx.cache, "--fresh" in sys.argv)
     for p in pr_rows:
         p["tag"] = repo_tag(p["repo"], cfg.get("repo_aliases"))
-    evs = {}
-    for e in bosskit.events(ctx.bdir):
+    evs = {}  # every boss's events: another boss's worker takes its stage from what that boss logged
+    for e in project_events(ctx.pdir):
         evs.setdefault(e["ws"][:8], []).append(e)
     # Name, branch and PR tag of each workspace seen, so an archived one still reads right as done today.
     seen_path = os.path.join(ctx.cache, "workspaces.json")
@@ -1085,9 +1093,13 @@ def main():
     workers = lanes(workers, done, evs, today)
     # the attention lines, counts and watcher staleness cover this boss's hidden workers too, never another boss's
     everyone = [w for w in workers if is_mine(w["boss"], ctx.bid)]
+    # another boss's PR stays on its worker's row but raises nothing here (its CI, its forYou count)
+    theirs = {w["ws"] for w in workers if not is_mine(w["boss"], ctx.bid)}
+    # the cap holds per boss group, the one the pane draws: a full id and its prefix are one group
+    ids = list(dict.fromkeys([b["id"] for b in bosses(bosskit.registry(ctx.home), ctx.name, ctx.bid, ctx.pdir, workspace=ctx.workspace, wt=ctx.worktree)] + [ctx.bid]))
     shown, hidden_by = [], {}
-    for owner in dict.fromkeys(w["boss"] for w in workers):  # the cap holds per boss: each group has its own "+N more"
-        s, n = cap_workers([w for w in workers if w["boss"] == owner], cfg.get("deck_max_workers"))
+    for owner in dict.fromkeys(owner_of(w["boss"], ids) for w in workers):  # each group has its own "+N more"
+        s, n = cap_workers([w for w in workers if owner_of(w["boss"], ids) == owner], cfg.get("deck_max_workers"))
         shown += s
         if n:
             hidden_by[owner] = n
@@ -1127,7 +1139,7 @@ def main():
     except (OSError, IndexError):
         pass
     box = mail(ctx.inbox)
-    todo = attention([w for w in everyone if w["stage"] != "done"], armed, pr_rows) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
+    todo = attention([w for w in everyone if w["stage"] != "done"], armed, [p for p in pr_rows if (p.get("ws") or "")[:8] not in theirs]) + mail_lines(box, sent_unread(ctx.home, ctx.bdir))
     if unread:
         todo.append({"level": "check", "text": f"host pages unreadable for {unread} worker{'s' * (unread > 1)}"})
     working = sum(w["state"] == "working" for w in everyone)
