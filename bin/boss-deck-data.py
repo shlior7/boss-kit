@@ -212,17 +212,22 @@ def watchers(cache):
     found = []
     now = int(time.time())
     for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not f.endswith(".json"):
+            continue  # watch.sh's <pid>.json.tmp, staging a re-arm count: never read or delete it mid-write
         path = os.path.join(d, f)
         try:
             w = json.load(open(path))
             os.kill(int(w["pid"]), 0)
+            mtime = os.path.getmtime(path)
+        except FileNotFoundError:
+            continue  # it finished and removed its file mid-listing
         except (OSError, ValueError, KeyError, TypeError):
             try:
                 os.remove(path)
             except OSError:
                 pass
             continue
-        beat_s = max(0, now - int(os.path.getmtime(path)))
+        beat_s = max(0, now - int(mtime))
         found.append({"ws": str(w["ws"]), "term": str(w.get("term") or ""), "ageS": max(0, now - int(w.get("at") or 0)),
                       "beatS": beat_s, "stale": beat_s > WATCH_BEAT_STALE_S, "rearms": int(w.get("rearms") or 0)})
     return found

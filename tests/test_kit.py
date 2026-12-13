@@ -2055,6 +2055,17 @@ class Hosts(Home):
         self.assertEqual((w["stale"], w["beatS"] >= 600), (True, True))
         self.assertEqual((arm(3 * 3600, 5, rearms=2)["rearms"], arm(60, 5)["rearms"]), (2, 0))
 
+    def test_a_watcher_that_ends_mid_listing_is_skipped_and_a_staging_file_is_left_alone(self):
+        deck = load_script("boss-deck-data.py")
+        d = os.path.join(self.tmp, "cache", "watchers")
+        os.makedirs(d)
+        bosskit.save_json(os.path.join(d, "1.json"), {"pid": os.getpid(), "ws": "aaaa1111", "at": int(time.time())})
+        open(os.path.join(d, "1.json.tmp"), "w").write('{"pid": 1')  # watch.sh's re-arm staging file, half-written
+        self.assertEqual([w["ws"] for w in deck.watchers(os.path.join(self.tmp, "cache"))], ["aaaa1111"])
+        self.assertTrue(os.path.exists(os.path.join(d, "1.json.tmp")))  # never read, never deleted: its mv still lands
+        with mock.patch.object(deck.os.path, "getmtime", side_effect=FileNotFoundError):  # the watcher exited after the pid check
+            self.assertEqual(deck.watchers(os.path.join(self.tmp, "cache")), [])
+
 
 class Watch(Home):
     """boss-host watch: fires on an envelope message, PR READY, blocked, idle or a gone worker, and logs the stage."""

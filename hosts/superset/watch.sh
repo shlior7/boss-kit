@@ -137,10 +137,11 @@ ready(){ local j; j=$(gh pr list --head "$B" --state all --json number,isDraft,s
 # the terminal is confirmed gone: `terminals list` answered, and it is exited or not listed
 gone(){ local j; j=$("$S" terminals list --workspace "$W" --host "$H" --json 2>/dev/null) || return 1
   echo "$j" | jq -e --arg t "$T" '(.sessions // .) | type == "array" and all(.[]; .terminalId != $t or .exited == true)' >/dev/null 2>&1; }
-# the beat and the re-arm count, in the watcher's file (none when run by hand); a failure here never stops the watcher
+# the beat and the re-arm count, in the watcher's file (none when run by hand); a failure here never stops the watcher.
+# rearmed stages <pid>.json.tmp beside it (the deck skips non-.json names) and fails when the write or the mv does.
 beat(){ [ -n "${BOSS_WATCHER_FILE:-}" ] && touch "$BOSS_WATCHER_FILE" 2>/dev/null; return 0; }
-rearmed(){ [ -n "${BOSS_WATCHER_FILE:-}" ] && jq --argjson n "$1" '.rearms = $n' "$BOSS_WATCHER_FILE" > "$BOSS_WATCHER_FILE.tmp" 2>/dev/null &&
-  mv "$BOSS_WATCHER_FILE.tmp" "$BOSS_WATCHER_FILE"; return 0; }
+rearmed(){ [ -n "${BOSS_WATCHER_FILE:-}" ] || return 0
+  jq --argjson n "$1" '.rearms = $n' "$BOSS_WATCHER_FILE" > "$BOSS_WATCHER_FILE.tmp" 2>/dev/null && mv "$BOSS_WATCHER_FILE.tmp" "$BOSS_WATCHER_FILE"; }
 tbase=; resolve; base=$(scr | sig); idle=0; unread=0; lasth=""; prbase=""; prok=0
 [ -n "$B" ] && prbase=$(ready) && prok=1
 polls=${BOSS_WATCH_POLLS:-540}
