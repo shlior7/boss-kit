@@ -2037,6 +2037,24 @@ class Hosts(Home):
         self.assertEqual([(w["ws"], w["term"], w["ageS"] >= 300) for w in deck.watchers(os.path.join(self.tmp, "cache"))], [("aaaa1111", "t", True)])
         self.assertEqual(os.listdir(d), ["1.json"])  # the dead one's file is gone
 
+    def test_a_watcher_is_stale_by_its_beat_never_its_age(self):
+        """A watcher beats by touching its own file every poll; the deck reads the file's mtime, never how long ago it was armed."""
+        deck = load_script("boss-deck-data.py")
+        path = os.path.join(self.tmp, "cache", "watchers", "1.json")
+        os.makedirs(os.path.dirname(path))
+        now = int(time.time())
+
+        def arm(armed_ago, beat_ago, **extra):
+            bosskit.save_json(path, {"pid": os.getpid(), "ws": "aaaa1111", "term": "t", "at": now - armed_ago, **extra})
+            os.utime(path, (now - beat_ago, now - beat_ago))
+            return deck.watchers(os.path.join(self.tmp, "cache"))[0]
+
+        self.assertIs(arm(2 * 3600 + 60, 5)["stale"], False)  # a working agent's watcher, 2 h old, beating
+        self.assertIs(arm(40 * 60, 5)["stale"], False)  # idle with a shell footer: the fallback waits 45 min
+        w = arm(600, 600)  # armed 10 min ago, never beat since
+        self.assertEqual((w["stale"], w["beatS"] >= 600), (True, True))
+        self.assertEqual((arm(3 * 3600, 5, rearms=2)["rearms"], arm(60, 5)["rearms"]), (2, 0))
+
 
 class Watch(Home):
     """boss-host watch: fires on an envelope message, PR READY, blocked, idle or a gone worker, and logs the stage."""
@@ -2062,6 +2080,12 @@ class Watch(Home):
 
     def stages(self):
         return [(e["ws"], e["stage"], e["note"]) for e in bosskit.events(self.ctx.bdir)]
+
+    def test_the_watcher_beats_its_own_file_every_poll(self):
+        path = self.w.register_watcher(self.ctx, "aaaa1111", "t", "")
+        os.utime(path, (0, 0))
+        self.run_watch([[]] * 4, ["working", "idle", "gone"])
+        self.assertGreater(os.path.getmtime(path), time.time() - 60)  # the deck's liveness probe: stale only when this stops
 
     def test_sig_reads_this_hosts_tokens_and_skips_templates_and_prose(self):
         fake = bosshost.get({}, "fake")
@@ -2114,7 +2138,7 @@ class Watch(Home):
         json.dump({"name": "own", "priority": 1, "session_env": ["OWN_SESSION"], "watch": "watch.sh"}, open(os.path.join(plug, "host.json"), "w"))
         open(os.path.join(plug, "adapter.py"), "w").write("import bosshost\nclass Host(bosshost.Host):\n    def worker(self, wid):\n        return {'terminals': [{'id': 't9', 'agent': {'state': 'idle'}}]}\n"
                                                           "    def watch_env(self):\n        return {'OWN_MACHINE': 'm-1'}\n")
-        open(os.path.join(plug, "watch.sh"), "w").write('#!/bin/sh\nls "$BOSS_BIN/boss-event" >/dev/null && echo "own watcher $$ on $OWN_MACHINE $*"\n')
+        open(os.path.join(plug, "watch.sh"), "w").write('#!/bin/sh\nls "$BOSS_BIN/boss-event" >/dev/null && echo "own watcher $$ on $OWN_MACHINE $*"\necho "$BOSS_WATCHER_FILE" >&2\n')
         os.chmod(os.path.join(plug, "watch.sh"), 0o755)
         env = {**os.environ, "BOSS_HOST_PATH": os.path.dirname(plug) + os.pathsep + HOSTS, "BOSS_HOST_KIND": "own", "OWN_SESSION": "boss-9"}
         r = subprocess.run([os.path.join(BIN, "boss-host"), "watch", "aaaa1111", "fix/x", "--task", "fix-1", "--session", "s-1"], cwd=self.wt, capture_output=True, text=True, env=env)
@@ -2125,6 +2149,7 @@ class Watch(Home):
         ctx = bosskit.load(self.wt)
         reg = json.load(open(os.path.join(ctx.cache, "..", "..", "boss-9", "cache", "watchers", f"{pid}.json")))
         self.assertEqual((reg["ws"], reg["term"], reg["branch"]), ("aaaa1111", "t9", "fix/x"))
+        self.assertTrue(r.stderr.endswith(f"/watchers/{pid}.json\n"), r.stderr)  # the watcher beats and counts re-arms in its own file
         r = subprocess.run([os.path.join(BIN, "boss-host"), "watch", "aaaa1111", "fix/x", "--task"], cwd=self.wt, capture_output=True, text=True, env=env)
         self.assertNotEqual(r.returncode, 0)  # a trailing --task without an id is a usage error, never an unfiltered watch
         self.assertIn("--task needs a task id", r.stderr)

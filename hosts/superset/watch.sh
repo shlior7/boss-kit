@@ -35,7 +35,11 @@
 # fires as for any worker (the boss manages it too).
 # On a fire it logs the stage to the boss's events.jsonl through bin/boss-event (DONE, BLOCKED, PR READY or merged), for the boss-deck stages.
 # Env: BOSS_HOST (default: first host), BOSS_HOST_CLI (default: superset); boss-host sets both to what the adapter resolved.
-# Poll 20 s, timeout 3 h (BOSS_WATCH_POLL_S, BOSS_WATCH_POLLS: 540). Needs the superset CLI, jq (gh for <branch>).
+# Poll 20 s, a pass 3 h (BOSS_WATCH_POLL_S, BOSS_WATCH_POLLS: 540). Needs the superset CLI, jq (gh for <branch>).
+# Liveness: every poll touches $BOSS_WATCHER_FILE (cache/watchers/<pid>.json, set by `boss-host watch`), the deck's beat. Self-heal: a pass
+# that times out re-arms in place (same worker, terminal, branch and baselines) up to 3 times, counted as "rearms" in that file, then TIMEOUT.
+# TERMINAL GONE needs `terminals list` to answer and show the terminal exited or absent: an empty read, or a CLI that fails (exit 137
+# from a killed binary), is a failed read and the watcher keeps going; 9 in a row fire TERMINAL UNREADABLE.
 # It reads the screen: this host's workers leave the envelope there.
 # `sig` ignores any line whose box border starts past column 20 (the boss's own message box, which may quote a done-message with real values).
 # `sig` is "DONE|<id>|<first 30 chars of summary>" (or BLOCKED), so a new envelope with an already-seen task id still differs from the
@@ -130,11 +134,24 @@ scr(){ "$S" terminals read --workspace "$W" --host "$H" --terminal "$T" --max-li
 # numbers of this branch's PRs that count as done (pick); fails when gh does
 ready(){ local j; j=$(gh pr list --head "$B" --state all --json number,isDraft,state,comments 2>/dev/null) || return 1
   echo "$j" | pick; }
-tbase=; resolve; base=$(scr | sig); idle=0; lasth=""; prbase=""; prok=0
+# the terminal is confirmed gone: `terminals list` answered, and it is exited or not listed
+gone(){ local j; j=$("$S" terminals list --workspace "$W" --host "$H" --json 2>/dev/null) || return 1
+  echo "$j" | jq -e --arg t "$T" '(.sessions // .) | type == "array" and all(.[]; .terminalId != $t or .exited == true)' >/dev/null 2>&1; }
+# the beat and the re-arm count, in the watcher's file (none when run by hand); a failure here never stops the watcher
+beat(){ [ -n "${BOSS_WATCHER_FILE:-}" ] && touch "$BOSS_WATCHER_FILE" 2>/dev/null; return 0; }
+rearmed(){ [ -n "${BOSS_WATCHER_FILE:-}" ] && jq --argjson n "$1" '.rearms = $n' "$BOSS_WATCHER_FILE" > "$BOSS_WATCHER_FILE.tmp" 2>/dev/null &&
+  mv "$BOSS_WATCHER_FILE.tmp" "$BOSS_WATCHER_FILE"; return 0; }
+tbase=; resolve; base=$(scr | sig); idle=0; unread=0; lasth=""; prbase=""; prok=0
 [ -n "$B" ] && prbase=$(ready) && prok=1
-for i in $(seq 1 "${BOSS_WATCH_POLLS:-540}"); do
+polls=${BOSS_WATCH_POLLS:-540}
+for i in $(seq 1 $((polls * 4))); do   # a pass is polls polls; 3 re-arms keep the baselines
   sleep "${BOSS_WATCH_POLL_S:-20}"
-  txt=$(scr); [ -z "$txt" ] && { echo "TERMINAL GONE (session ended or host restarted)"; exit 0; }
+  beat; [ "$i" -gt 1 ] && [ $(((i - 1) % polls)) -eq 0 ] && rearmed $(((i - 1) / polls))
+  txt=$(scr)
+  if [ -z "$txt" ]; then gone && { echo "TERMINAL GONE (session ended or host restarted)"; exit 0; }
+    unread=$((unread + 1)); [ "$unread" -ge 9 ] && { echo "TERMINAL UNREADABLE (no screen for $unread polls in a row, terminal not gone: check the host CLI)"; exit 0; }
+    continue; fi
+  unread=0
   cur=$(echo "$txt" | sig)
   if [ -z "$cur" ] || [ "$cur" = "$base" ]; then   # not on the screen: the transcript (an envelope taller than the pane)
     resolve; j=$(said); tk=$(echo "$j" | tsig); cur=${tk#*|}

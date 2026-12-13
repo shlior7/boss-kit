@@ -604,7 +604,10 @@ export const register: Register = on => {
         )}
         {d.watchers
           .filter(w => w.stale)
-          .map(w => text(`! watcher ${w.ws.slice(0, 8)} stale, ${ago(w.ageS)}`, false, 'error'))}
+          .map(w => text(`! watcher ${w.ws.slice(0, 8)} stale, no beat for ${ago(w.beatS)}`, false, 'error'))}
+        {d.watchers
+          .filter(w => !w.stale && w.rearms > 0)
+          .map(w => text(`watcher ${w.ws.slice(0, 8)} re-armed ${w.rearms}x`, true))}
 
         {/* One dim line: the tracker, then the data's age. */}
         <Box marginTop={1}>{text([footer(d), `${ago(now - d.at)} ago`].filter(Boolean).join(' · '), true)}</Box>

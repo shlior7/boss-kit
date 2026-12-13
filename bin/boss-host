@@ -113,8 +113,11 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
     prs = pr_list(branch) if branch else None
     pr_base = ready(host, prs, draft) if prs is not None else None
     idle = unread = 0
+    mine = os.path.join(ctx.cache, "watchers", f"{os.getpid()}.json")
     for i in range(1, polls + 1):
         time.sleep(poll_s)
+        if os.path.exists(mine):
+            os.utime(mine)  # the beat: the deck calls a watcher stale when its file stops changing
         for mid, text, _ in (host.messages(boss, wid) or []) if msgs is not None else []:
             if mid in seen:
                 continue
@@ -332,7 +335,7 @@ def main(argv):
             if script:  # the plugin's own watcher, in this process, so the pane's watcher file stays true
                 if not term:
                     term = next((t["id"] for t in (host.worker(wid) or {}).get("terminals", []) if t.get("agent")), "")
-                register_watcher(ctx, wid, term, branch)
+                os.environ["BOSS_WATCHER_FILE"] = register_watcher(ctx, wid, term, branch)  # it beats and counts re-arms in this file
                 os.environ["BOSS_BIN"] = os.path.dirname(os.path.abspath(__file__))
                 os.environ["BOSS_PR_DRAFT"] = "1" if (ctx.cfg.get("github") or {}).get("draft", True) else "0"
                 os.environ.update({k: v for k, v in host.watch_env().items() if v})
