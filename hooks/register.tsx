@@ -469,12 +469,16 @@ export const register: Register = on => {
     let hotkeys = 0
 
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
+    // Quiet by design: one accent for what needs the user (your move, conflicts, blocked, CI red); a dim row stays dim
+    // but for an error. "no DONE" repeats what a dim idle row already says, "working" what its ● does.
+    const accent = (c?: string) => (c === 'warning' || c === 'error' ? 'warning' : undefined)
+    const QUIET = new Set(['no DONE', 'working'])
     // One quiet line per row, never wrapping: the mark, then the whole row is a button that expands it. A long last part
     // (a worker's last message) is cut at the pane's edge; the whole of it shows in a card while the pointer is on the row.
     const row = (it: Item, hotkey?: number) => {
       const r = it.row
       const open = shown?.key === it.key
-      const nameW = hotkey ? 15 : 18
+      const nameW = hotkey ? 13 : 16
       const full = r.parts.at(-1)?.text ?? ''
       return (
         <Box flexDirection="column" key={`row-${it.key}`}>
@@ -484,19 +488,19 @@ export const register: Register = on => {
             </Box>
           )}
           <Box flexDirection="row">
-            {cell(2, text(r.mark, r.dim && !r.markColor, r.markColor))}
-            {/* A hotkey's "1: " takes 3 of the name's 18 cells. */}
+            {cell(2, text(r.mark, r.dim || !accent(r.markColor), r.dim ? undefined : accent(r.markColor)))}
+            {/* A hotkey's "1: " takes 3 of the name's 16 cells. */}
             {rest(
               // A Box child makes the Button a block, whose Text truncates at the pane's edge (a plain label wraps).
               <Button plain key={`peek-${it.key}`} hotkey={hotkey ? String(hotkey) : undefined} onPress={() => void toggle($, it.key, it.load)}>
                 <Box>
                   <Text dimColor={r.dim} bold={open} wrap="truncate-end">
-                    {r.name.slice(0, nameW - 2).padEnd(nameW)}
-                    {r.tag && r.tag.slice(0, 8).padEnd(10)}
+                    {r.name.replace(/^[a-z]+\//, '').slice(0, nameW - 2).padEnd(nameW)}
+                    {(r.tag === '—' ? '' : r.tag).slice(0, 6).padEnd(7)}
                     {r.parts
-                      .filter(p => p.text)
+                      .filter(p => p.text && !QUIET.has(p.text))
                       .map((p, n) => (
-                        <Text color={p.color}>{(n ? ' · ' : '') + flat(p.text)}</Text>
+                        <Text color={r.dim && p.color !== 'error' ? undefined : accent(p.color)}>{(n ? '  ' : '') + flat(p.text)}</Text>
                       ))}
                   </Text>
                 </Box>
@@ -549,28 +553,30 @@ export const register: Register = on => {
           const key = b?.id ?? ''
           const open = isOpen(b)
           const head: Pick<Row, 'name' | 'dim' | 'parts'> = b ? bossRow(b, now) : { name: 'unowned', dim: true, parts: [{ text: `${items.length + hidden} worker${items.length + hidden === 1 ? '' : 's'}` }] }
+          // A collapsed header is one dim line; a count shows only when it is not zero.
           return (
-            <Box flexDirection="column" marginTop={1}>
+            <Box flexDirection="column" marginTop={b === groups[0]?.b ? 1 : 0}>
               <Box flexDirection="row">
                 {cell(2, text(open ? '▾' : '▸', true))}
                 {rest(
                   <Button plain key={`boss-${key}`} onPress={() => void update($, fold, cur => ({ ...cur, [key]: !open }))}>
                     <Box>
-                      <Text dimColor={head.dim} bold={!!b?.me} wrap="truncate-end">
+                      <Text dimColor={head.dim || !open} bold={!!b?.me && open} wrap="truncate-end">
                         {head.name.padEnd(18)}
                         {head.parts
-                          .filter(p => p.text)
+                          .filter(p => p.text && !/^0 /.test(p.text))
                           .map((p, n) => (
-                            <Text color={p.color}>{(n ? ' · ' : '') + p.text}</Text>
+                            <Text color={accent(p.color)}>{(n ? '  ' : '') + p.text}</Text>
                           ))}
                       </Text>
                     </Box>
                   </Button>,
                 )}
+                {/* The boss's own details (next, state, sessions, pages): one dim glyph, not a word. */}
                 {b && (
                   <Box flexShrink={0}>
-                    <Button plain key={`peek-b-${b.id}`} onPress={() => void toggle($, `b-${b.id}`, async () => ({ rows: bossDetails(b, now), links: pageLinks(b.pages) }))}>
-                      <Text color="suggestion">info</Text>
+                    <Button plain dimColor key={`peek-b-${b.id}`} onPress={() => void toggle($, `b-${b.id}`, async () => ({ rows: bossDetails(b, now), links: pageLinks(b.pages) }))}>
+                      …
                     </Button>
                   </Box>
                 )}
@@ -599,19 +605,8 @@ export const register: Register = on => {
           .filter(w => w.stale)
           .map(w => text(`! watcher ${w.ws.slice(0, 8)} stale, ${ago(w.ageS)}`, false, 'error'))}
 
-        {/* One quiet line when it fits: the tracker and the hint flow on the left, wrapping whole, the age stays right. */}
-        <Box flexDirection="row" justifyContent="space-between" columnGap={2} marginTop={1}>
-          <Box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={1}>
-            {[footer(d), 'press a row for details'].filter(Boolean).map(t => (
-              <Box flexShrink={0}>
-                <Text dimColor>{t}</Text>
-              </Box>
-            ))}
-          </Box>
-          <Box flexShrink={0}>
-            <Text dimColor>{`${ago(now - d.at)} ago`}</Text>
-          </Box>
-        </Box>
+        {/* One dim line: the tracker, then the data's age. */}
+        <Box marginTop={1}>{text([footer(d), `${ago(now - d.at)} ago`].filter(Boolean).join(' · '), true)}</Box>
       </Box>
     )
   })

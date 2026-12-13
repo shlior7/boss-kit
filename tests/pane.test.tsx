@@ -59,13 +59,14 @@ test('the pane passes its workspace, and draws its inbox, its boss tree and the 
   const row = (start: string) => texts.find(t => (t ?? '').startsWith(start))?.replace(/ +/g, ' ')
   // no section headings past the inbox: one boss tree
   expect(texts.filter(t => /^[A-Z ]+$/.test(t ?? ''))).toEqual(['INBOX'])
-  expect(row('main (this)')).toBe('main (this) 1 working · 0 for you')
-  expect(row('checkout')).toBe('checkout 1 working · 2 for you')
+  // quiet: no zero counts, no separators
+  expect(row('main (this)')).toBe('main (this) 1 working')
+  expect(row('checkout')).toBe('checkout 1 working 2 for you')
   // active first, then idle, then the PRs no workspace owns; a joined PR is not repeated
   const order = texts.filter(t => /^(api|web-login|#7|ws#42) /.test(t ?? '')).map(t => t?.split(' ')[0])
   expect(order).toEqual(['api', 'web-login', '#7', 'ws#42'])
-  expect(row('web-login')).toBe('web-login #57 in review · waiting on review')
-  expect(row('ws#42')).toBe('ws#42 — open')
+  expect(row('web-login')).toBe('web-login #57 in review waiting on review')
+  expect(row('ws#42')).toBe('ws#42 open')
   expect(texts.some(t => (t ?? '').startsWith('#57'))).toBe(false)
   expect(texts.some(t => /queued after/.test(t ?? ''))).toBe(false)
   // its accordion: the workspace's history and next, the PR's rows, then one link row (the ledger's and the PR's proof,
@@ -75,7 +76,9 @@ test('the pane passes its workspace, and draws its inbox, its boss tree and the 
   const from = open.indexOf('next')
   expect(open.slice(from, from + 4)).toEqual(['next', 'reviewer: review #57', 'pr', 'rate-limit attempts'])
   expect(open.filter(t => t.endsWith('↗'))).toEqual(['page ↗', 'demo ↗', 'open workspace ↗', 'open on GitHub ↗'])
-  expect(texts).toContain('tracker: 2 mine · 1 P0/P1 · 1 in progress')
+  // one dim footer line: the tracker, then the data's age; no "press a row" hint
+  expect(texts.filter(t => (t ?? '').startsWith('tracker:'))).toEqual(['tracker: 2 mine · 1 P0/P1 · 1 in progress · 0s ago'])
+  expect(texts).not.toContain('press a row for details')
   // this boss's own workspace is never a worker; its other agent sessions sit in its BOSSES accordion
   await ui.press({ key: 'peek-b-ws-me' })
   const sess = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
@@ -129,7 +132,7 @@ test('the boss pane shows an attention line once the kit on disk moves past the 
   await run()
   const after = await texts()
   expect(after).toContain('kit updated · restart: claude --continue')
-  expect(after.find(t => t.startsWith('web-login'))?.replace(/ +/g, ' ')).toBe('web-login #57 in review · 3 behind main · waiting on review')
+  expect(after.find(t => t.startsWith('web-login'))?.replace(/ +/g, ' ')).toBe('web-login #57 in review 3 behind main waiting on review')
 })
 
 test('a boss button submits exactly its configured prompt to the session, once, and toasts it; a worker button fills its fields', async ($, on) => {
@@ -260,7 +263,9 @@ test('one tree: each worker sits under the boss in its Boss column, unknown ones
   const ls = await lines()
   expect(ls.filter(t => /^[A-Z ]+$/.test(t))).toEqual(['INBOX'])
   expect(tree(ls)).toEqual(['main', 'api', 'web-login', '#7', 'ws#42', 'checkout', 'unowned', 'orphan'])
-  expect(ls).toContain('main (this) 1 working · 0 for you')
+  expect(ls).toContain('main (this) 1 working')
+  // a collapsed boss is one dim line: its counts only when not zero
+  expect(ls).toContain('checkout 1 working 2 for you')
 })
 
 test('other bosses start collapsed to their header; pressing the header expands and collapses them', async ($, on) => {
