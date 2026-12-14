@@ -27,7 +27,7 @@ What a sweep does, each rule keeping anything it is not sure of:
 
   machine    machine-wide, every project, under the worktree roots (config machine_sweep.worktree_roots, else the host's):
              a process whose command points into a deleted worktree (stop-orphan); a claude session whose cwd is in one
-             (stop-session); next dev, next-server, tsx watch, vitest --watch, playwright, chrome-headless-shell or yarn dev
+             (stop-session); next dev, next-server, tsx watch, vitest --watch, playwright, headless chrome or yarn dev
              3+ h old under 1% CPU in a live worktree no claude session works in (stop-idle; with a session it is only
              listed); with machine_sweep.test_db_pattern set (a regex, group `slug` = the worktree folder name), docker
              containers of a worktree that is gone and their named volumes (rm-test-db). Anything it cannot tie to a
@@ -670,10 +670,15 @@ INTERPRETERS = re.compile(r"(node|nodejs|bun|deno|python[\d.]*|Python)$")
 def dev_tool(args):
     """Whether a command line runs a dev tool, judged by the program (argv[0], or an interpreter's script, without its
     extension) and its subcommand, never by a substring of the other arguments."""
-    argv = args.split()
+    # a macOS bundle whose program is named after the app (Google Chrome.app/.../MacOS/Google Chrome): spaces allowed
+    app = re.match(r".*?/([^/]+)\.app/Contents/MacOS/(\1)(?=\s|$)", args)
+    argv = [app.group(1)] + args[app.end():].split() if app else args.split()
     if not argv:
         return False
     name, rest = os.path.basename(argv[0]), argv[1:]
+    if ("chrom" in name.lower() if app else name in ("chrome", "chromium")) and \
+            any(a == "--headless" or a.startswith("--headless=") for a in rest):  # a full Chrome or Chromium run headless
+        return True
     if INTERPRETERS.match(name):
         i = next((i for i, a in enumerate(rest) if not a.startswith("-")), None)
         if i is None:
@@ -697,7 +702,8 @@ def machine_plan(cfg, table=None):
     claude = [pid for pid, r in table.items() if os.path.basename((r["args"].split() or [""])[0]) == "claude"]
     cwd_of = {pid: os.path.realpath(c) for pid, c in cwds(claude).items()} if roots and claude else {}
     sessions = {hit[1] for hit in (worktree_of(c, roots) for c in cwd_of.values()) if hit and hit[2]}
-    known = set(claude) <= set(cwd_of)  # lsof missing, failed or timed out (or a pid unread): sessions are unknown
+    # lsof missing, failed or timed out, or a live claude pid unread: sessions are unknown (an exited pid has none)
+    known = all(p in cwd_of or not alive(p) for p in claude)
     acts, unsure = [], []
 
     def act(kind, r, why):

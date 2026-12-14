@@ -223,6 +223,15 @@ class Machine(unittest.TestCase):
         for args in ("node /x/server.js --name playwright", "vim next dev", "/x/vitest run", "/bin/zsh -c yarn dev"):
             self.assertFalse(J.dev_tool(args), args)
 
+    def test_full_chrome_counts_only_when_headless(self):
+        app = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        pw = "/u/Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium"
+        for args in (f"{app} --headless=new --user-data-dir=/x", f"{pw} --headless --no-sandbox", "/usr/bin/chromium --headless"):
+            self.assertTrue(J.dev_tool(args), args)
+        for args in (f"{app} --profile-directory=Default", "/Applications/Notes.app/Contents/MacOS/Notes --headless",
+                     "node /x/chrome.js --headless", "/usr/bin/chromium"):
+            self.assertFalse(J.dev_tool(args), args)
+
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)
         dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)
