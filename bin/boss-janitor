@@ -709,6 +709,15 @@ def machine_plan(cfg, table=None):
     def act(kind, r, why):
         acts.append({"kind": kind, "target": r["pid"], "mb": r.get("rss", 0) // 1024, "why": why,
                      "snap": {"start": r.get("start", 0), "args": r["args"]}})
+    # a path starts at the start of a token (never inside a longer path) and ends at whitespace, a quote or shell
+    # syntax (agent shells run `cd <worktree>; ...`)
+    rx = re.compile(r"(?<![^\s\"'=:;&|()<>`])(?:" + "|".join(re.escape(x) for x in roots) + r")/[^\s\"';&|()<>`\\]+")
+    named = {pid: rx.findall(r["args"]) for pid, r in table.items() if roots and pid not in cwd_of}
+    cand_cwd = cwds([p for p, n in named.items() if n])  # one more lsof: a candidate's own cwd counts as a path it names
+
+    def split(h):  # `<root>/feature one/...` is cut at the space: a sibling named `feature <...>` makes it unclear
+        parent = os.path.dirname(h[1])
+        return h[2] is False and os.path.isdir(parent) and any(e.startswith(os.path.basename(h[1]) + " ") for e in os.listdir(parent))
     for pid, r in sorted(table.items()) if roots else ():
         if pid <= 1 or pid in mine:
             continue
@@ -717,14 +726,21 @@ def machine_plan(cfg, table=None):
             if hit and hit[2] is False and not any(under(cwd_of[pid], s) for s in spared):
                 act("stop-session", r, f"claude session in deleted worktree {os.path.relpath(hit[1], hit[0])}")
             continue
-        # a path ends at whitespace, a quote or shell syntax (agent shells run `cd <worktree>; ...`)
-        # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
-        paths = [os.path.realpath(t) for t in re.findall("|".join(re.escape(x) + r"/[^\s\"';&|()<>`\\]+" for x in roots), r["args"])]
-        if not paths or any(under(t, s) for t in paths for s in spared):
+        if not named.get(pid):
             continue
-        hits, mb, age = [worktree_of(t, roots) for t in paths], r.get("rss", 0) // 1024, age_txt(r["age"])
+        mb, age = r.get("rss", 0) // 1024, age_txt(r["age"])
+        if pid not in cand_cwd and alive(pid):
+            unsure.append(f"pid {pid} {mb}MB names a worktree path but its cwd cannot be read: left alone")
+            continue
+        # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
+        paths = [os.path.realpath(t) for t in named[pid]]
+        cwd = os.path.realpath(cand_cwd.get(pid, "/"))
+        if any(under(t, s) for t in paths + [cwd] for s in spared):
+            continue
+        paths += [cwd] if worktree_of(cwd, roots) else []
+        hits = [worktree_of(t, roots) for t in paths]
         live = {h[1]: h for h in hits if h and h[2]}
-        if None in hits or any(h[2] is None for h in hits):  # a path outside the roots after resolving, or unclear
+        if None in hits or any(h[2] is None or split(h) for h in hits):  # outside the roots after resolving, or unclear
             unsure.append(f"pid {pid} {mb}MB points into {', '.join(paths)}, not a worktree it can tie: left alone")
         elif not live:  # every path it names is a deleted worktree
             act("stop-orphan", r, f"points into deleted worktree {os.path.relpath(hits[0][1], hits[0][0])} (age {age})")

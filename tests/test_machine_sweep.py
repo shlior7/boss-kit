@@ -232,6 +232,37 @@ class Machine(unittest.TestCase):
                      "node /x/chrome.js --headless", "/usr/bin/chromium"):
             self.assertFalse(J.dev_tool(args), args)
 
+    # ---- round 3 ----
+
+    def test_cwd_in_a_protected_or_live_worktree_spares_it(self):
+        self.config(enabled=True)
+        boss = os.path.join(self.tmp, "boss-wt")
+        os.makedirs(boss)
+        json.dump({"b0551d00": {"worktree": boss}}, open(os.path.join(self.home, "bosses.json"), "w"))
+        gone = os.path.join(self.root, "gone", "report.json")
+        in_boss = self.plant("--output", gone, cwd=boss)
+        in_live = self.plant("--output", gone, cwd=self.live)
+        res = self.sweep("--apply")
+        self.assertNotIn(in_boss.pid, self.kinds(res))
+        self.assertNotIn(in_live.pid, self.kinds(res))
+        self.assertIsNone(in_boss.poll())
+        self.assertIsNone(in_live.poll())
+
+    def test_root_inside_a_longer_path_is_not_a_match(self):
+        self.config(enabled=True)
+        p = self.plant(os.path.join(self.tmp, "backup") + self.root + "/gone/server.js")
+        self.assertNotIn(p.pid, self.kinds(self.sweep()))
+
+    def test_a_worktree_name_with_a_space_is_not_sure(self):
+        self.config(enabled=True)
+        spaced = os.path.join(self.root, "feature one")
+        os.makedirs(os.path.join(spaced, "app"))
+        open(os.path.join(spaced, ".git"), "w").write("gitdir: /nowhere\n")
+        p = self.plant(os.path.join(spaced, "app", "server.js"))
+        res = self.sweep()
+        self.assertNotIn(p.pid, self.kinds(res))
+        self.assertTrue(any(str(p.pid) in u for u in res["not_sure"]), res["not_sure"])
+
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)
         dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)
