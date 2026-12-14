@@ -625,14 +625,18 @@ OPT_IN = "bosskit.py config set --level user machine_sweep.enabled=true --apply"
 
 
 def machine_roots(cfg):
-    """The resolved, existing worktree roots: config machine_sweep.worktree_roots, else the host's."""
+    """(roots, missing): the resolved, existing worktree roots (config machine_sweep.worktree_roots, else the host's) and the
+    configured ones that do not exist now. Anything but a list of absolute paths gives no roots: nothing is planned."""
     found = (cfg.get("machine_sweep") or {}).get("worktree_roots") or []
     if not found:
         try:
             found = bosshost.get(cfg).worktree_roots()
         except (SystemExit, Exception):
             found = []
-    return sorted({os.path.realpath(os.path.expanduser(r)) for r in found if os.path.isdir(os.path.expanduser(r))})
+    if not isinstance(found, list) or not all(isinstance(r, str) and os.path.isabs(os.path.expanduser(r)) for r in found):
+        return [], []
+    found = [os.path.expanduser(r) for r in found]
+    return sorted({os.path.realpath(r) for r in found if os.path.isdir(r)}), [r for r in found if not os.path.isdir(r)]
 
 
 def worktree_of(path, roots):
@@ -692,7 +696,7 @@ def dev_tool(args):
 
 def machine_plan(cfg, table=None):
     """{roots, actions: [{kind, target, mb, why, snap?}], not_sure: [line]}; reads only (ps, one lsof, docker ps)."""
-    roots, table = machine_roots(cfg), table or procs()
+    (roots, missing), table = machine_roots(cfg), table or procs()
     mine, p = set(), os.getpid()
     while p > 1 and p not in mine:  # this process and its ancestors: never signalled
         mine.add(p)
@@ -713,11 +717,14 @@ def machine_plan(cfg, table=None):
     # syntax (agent shells run `cd <worktree>; ...`)
     rx = re.compile(r"(?<![^\s\"'=:;&|()<>`])(?:" + "|".join(re.escape(x) for x in roots) + r")/[^\s\"';&|()<>`\\]+")
     named = {pid: rx.findall(r["args"]) for pid, r in table.items() if roots and pid not in cwd_of}
-    cand_cwd = cwds([p for p, n in named.items() if n])  # one more lsof: a candidate's own cwd counts as a path it names
+    # idle dev tools are candidates even when they name no path: `yarn dev` run inside a worktree shows only in its cwd
+    devs = {pid for pid, r in table.items() if roots and pid not in cwd_of and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU
+            and dev_tool(r["args"])}
+    cand_cwd = cwds(sorted({p for p, n in named.items() if n} | devs))  # one more lsof: a candidate's cwd counts as a path
 
-    def split(h):  # `<root>/feature one/...` is cut at the space: a sibling named `feature <...>` makes it unclear
-        parent = os.path.dirname(h[1])
-        return h[2] is False and os.path.isdir(parent) and any(e.startswith(os.path.basename(h[1]) + " ") for e in os.listdir(parent))
+    def split(h):  # a name cut at a space or shell syntax (`feature one`, `feature(foo)`): a longer sibling makes it unclear
+        parent, base = os.path.dirname(h[1]), os.path.basename(h[1])
+        return h[2] is False and os.path.isdir(parent) and any(e != base and e.startswith(base) for e in os.listdir(parent))
     for pid, r in sorted(table.items()) if roots else ():
         if pid <= 1 or pid in mine:
             continue
@@ -726,11 +733,12 @@ def machine_plan(cfg, table=None):
             if hit and hit[2] is False and not any(under(cwd_of[pid], s) for s in spared):
                 act("stop-session", r, f"claude session in deleted worktree {os.path.relpath(hit[1], hit[0])}")
             continue
-        if not named.get(pid):
+        if not named.get(pid) and pid not in devs:
             continue
         mb, age = r.get("rss", 0) // 1024, age_txt(r["age"])
         if pid not in cand_cwd and alive(pid):
-            unsure.append(f"pid {pid} {mb}MB names a worktree path but its cwd cannot be read: left alone")
+            if named.get(pid):
+                unsure.append(f"pid {pid} {mb}MB names a worktree path but its cwd cannot be read: left alone")
             continue
         # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
         paths = [os.path.realpath(t) for t in named[pid]]
@@ -738,6 +746,8 @@ def machine_plan(cfg, table=None):
         if any(under(t, s) for t in paths + [cwd] for s in spared):
             continue
         paths += [cwd] if worktree_of(cwd, roots) else []
+        if not paths:  # a dev tool whose cwd is under no root: not ours
+            continue
         hits = [worktree_of(t, roots) for t in paths]
         live = {h[1]: h for h in hits if h and h[2]}
         if None in hits or any(h[2] is None or split(h) for h in hits):  # outside the roots after resolving, or unclear
@@ -752,13 +762,15 @@ def machine_plan(cfg, table=None):
             else:
                 act("stop-idle", r, f"idle dev tool (age {age}, {r['cpu']}% CPU), no claude session in {names}")
     pattern = (cfg.get("machine_sweep") or {}).get("test_db_pattern")
-    if pattern and roots:
+    if pattern and roots and missing:  # a container may belong to a worktree under the root it cannot see
+        unsure.append(f"docker step skipped: worktree root(s) {', '.join(missing)} not available")
+    elif pattern and roots:
         alive_names, rx = live_slugs(roots), re.compile(pattern)
         for name in (sh(["docker", "ps", "-a", "--format", "{{.Names}}"]) or "").splitlines():
             m = rx.match(name)
-            slug = m and (m.groupdict().get("slug") or (m.groups() or [""])[0])
+            slug = m.groupdict().get("slug") if m else None  # only the named group: never a guess from another group
             if m and not slug:
-                unsure.append(f"docker {name}: matches the pattern but names no worktree: left alone")
+                unsure.append(f"docker {name}: matches the pattern but has no `slug` group value: left alone")
             elif slug and slug not in alive_names:
                 acts.append({"kind": "rm-test-db", "target": name, "mb": 0, "why": f"test DB of '{slug}', which has no live worktree"})
     return {"roots": roots, "actions": acts, "not_sure": unsure}

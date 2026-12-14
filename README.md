@@ -552,14 +552,14 @@ bin/boss-janitor machine --json     # read-only: what it would stop, and what it
 python3 bin/bosskit.py config set --level user machine_sweep.enabled=true --apply   # opt in (or answer yes in /boss onboard)
 ```
 
-Once on, `--apply` acts and the pane's **Cleanup** button gains the step. Off, `--apply` is refused and names the config line above. It looks under the worktree roots: config `machine_sweep.worktree_roots`, else the folders the host plugin makes worktrees in. A worktree is alive when `<root>/<a>` has a `.git`, or `<root>/<a>/<b>` exists.
+Once on, `--apply` acts and the pane's **Cleanup** button gains the step. Off, `--apply` is refused and names the config line above. It looks under the worktree roots: config `machine_sweep.worktree_roots` (a list of absolute paths; anything else plans nothing), else the folders the host plugin makes worktrees in. A worktree is alive when `<root>/<a>` has a `.git`, or `<root>/<a>/<b>` exists.
 
 | Action | What it stops |
 |--------|---------------|
 | `stop-orphan` | a process whose command line points into a worktree that no longer exists |
 | `stop-session` | a `claude` session whose working directory is inside a deleted worktree |
-| `stop-idle` | `next dev`, `next-server`, `tsx watch`, `vitest --watch`, `playwright`, headless Chrome or Chromium (`--headless`, or `chrome-headless-shell`) or `yarn dev` (known by the program or an interpreter's script, never by an argument), 3+ hours old under 1% CPU, in live worktrees none of which a `claude` session works in (with a session, or when sessions cannot be read, it is only listed) |
-| `rm-test-db` | only with `machine_sweep.test_db_pattern` set, for example `^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres\|redis)-1$`: docker containers whose `slug` names no live worktree, and their named volumes |
+| `stop-idle` | `next dev`, `next-server`, `tsx watch`, `vitest --watch`, `playwright`, headless Chrome or Chromium (`--headless`, or `chrome-headless-shell`) or `yarn dev` (known by the program or an interpreter's script, never by an argument), 3+ hours old under 1% CPU, in live worktrees (named in its command line or holding its working directory) none of which a `claude` session works in (with a session, or when sessions cannot be read, it is only listed) |
+| `rm-test-db` | only with `machine_sweep.test_db_pattern` set, for example `^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres\|redis)-1$`: docker containers whose named `slug` group names no live worktree, and their named volumes; skipped while a configured root is unavailable |
 
 Anything it cannot tie to a deleted worktree is printed under **NOT SURE** and left alone. It never signals pid 1, itself or its ancestors, the kit, or a registered boss's worktree. Paths in a command line are resolved first, so a symlink into a protected worktree is protected. Right before each action it plans again on fresh state and skips anything no longer eligible. It stops by exact pid (SIGTERM, a short wait, then SIGKILL), skipping a pid reused since the plan. There is nothing to undo: it removes only processes and test-DB containers with their volumes, never a file.
 

@@ -263,6 +263,42 @@ class Machine(unittest.TestCase):
         self.assertNotIn(p.pid, self.kinds(res))
         self.assertTrue(any(str(p.pid) in u for u in res["not_sure"]), res["not_sure"])
 
+    # ---- round 4: codex review ----
+
+    def test_roots_that_are_not_a_list_of_paths_plan_nothing(self):
+        p = self.plant(os.path.join(self.root, "gone", "server.js"))
+        json.dump({"machine_sweep": {"enabled": True, "worktree_roots": self.root}}, open(os.path.join(self.home, "config.json"), "w"))
+        res = self.sweep()
+        self.assertEqual(res["roots"], [])
+        self.assertNotIn(p.pid, self.kinds(res))
+
+    def test_test_db_needs_the_named_slug_group_and_every_root(self):
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "acme-app-test-db-0a1b-postgres-1\n"})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True, test_db_pattern=r"^(.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            res = self.sweep()
+            self.assertFalse(any(a["kind"] == "rm-test-db" for a in res["actions"]))
+            self.assertTrue(any("acme-app-test-db" in u for u in res["not_sure"]), res["not_sure"])
+            json.dump({"machine_sweep": {"enabled": True, "worktree_roots": [self.root, os.path.join(self.tmp, "unmounted")],
+                                         "test_db_pattern": r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$"}},
+                      open(os.path.join(self.home, "config.json"), "w"))
+            res = self.sweep()
+        self.assertFalse(any(a["kind"] == "rm-test-db" for a in res["actions"]))
+        self.assertTrue(any("unmounted" in u for u in res["not_sure"]), res["not_sure"])
+
+    def test_a_name_cut_at_any_delimiter_is_not_sure(self):
+        self.config(enabled=True)
+        odd = os.path.join(self.root, "feature(foo)")
+        os.makedirs(os.path.join(odd, "app"))
+        open(os.path.join(odd, ".git"), "w").write("gitdir: /nowhere\n")
+        p = self.plant(os.path.join(odd, "app", "server.js"))
+        self.assertNotIn(p.pid, self.kinds(self.sweep()))
+
+    def test_idle_dev_tool_known_only_by_its_cwd(self):
+        self.config(enabled=True)
+        dev = self.plant("dev", cwd=os.path.join(self.root, "feat", "kept", "app"), script="yarn.js", aged=True)
+        self.assertEqual(self.kinds(self.sweep()).get(dev.pid), "stop-idle")
+
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)
         dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)
