@@ -96,8 +96,10 @@ class Machine(unittest.TestCase):
     def test_orphan_in_deleted_worktree_is_listed_then_stopped(self):
         self.config(enabled=True)
         p = self.plant(os.path.join(self.root, "gone", "node_modules", ".bin", "next"))
+        shell = self.plant(f"cd {self.root}/feat/kept; ls `{self.live}`&&(cd {self.live}/app)|x")  # a live path inside shell syntax
         dry = self.sweep()
         self.assertEqual(self.kinds(dry).get(p.pid), "stop-orphan")
+        self.assertNotIn(shell.pid, self.kinds(dry))
         self.assertIsNone(p.poll())  # a dry run signals nothing
         res = self.sweep("--apply")
         self.assertEqual(self.kinds(res).get(p.pid), "stop-orphan")

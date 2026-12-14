@@ -690,15 +690,17 @@ def machine_plan(cfg, table=None):
             if hit and hit[2] is False and not any(under(cwd_of[pid], s) for s in spared):
                 act("stop-session", r, f"claude session in deleted worktree {os.path.relpath(hit[1], hit[0])}")
             continue
-        m = re.search("|".join(re.escape(x) + r"/[^\s\"']+" for x in roots), r["args"])
-        if not m or any(under(m.group(0), s) for s in spared):
+        # a path ends at whitespace, a quote or shell syntax (agent shells run `cd <worktree>; ...`)
+        paths = re.findall("|".join(re.escape(x) + r"/[^\s\"';&|()<>`\\]+" for x in roots), r["args"])
+        if not paths or any(under(t, s) for t in paths for s in spared):
             continue
-        root, wt, alive = worktree_of(m.group(0), roots)
+        hits = [worktree_of(t, roots) for t in paths]  # one live path makes it no orphan; one unclear makes it unsure
+        root, wt, alive = next((h for h in hits if h[2]), None) or next((h for h in hits if h[2] is None), hits[0])
         name, age = os.path.relpath(wt, root), age_txt(r["age"])
         if alive is False:
             act("stop-orphan", r, f"points into deleted worktree {name} (age {age})")
         elif alive is None:
-            unsure.append(f"pid {pid} {r.get('rss', 0) // 1024}MB points into {m.group(0)}, not a worktree it can tie: left alone")
+            unsure.append(f"pid {pid} {r.get('rss', 0) // 1024}MB points into {wt}, not a worktree it can tie: left alone")
         elif DEV_KINDS.search(r["args"]) and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU:
             if wt in sessions:
                 unsure.append(f"pid {pid} {r.get('rss', 0) // 1024}MB idle dev tool (age {age}) in {name}, "
