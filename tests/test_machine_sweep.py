@@ -57,7 +57,7 @@ class Machine(unittest.TestCase):
         """A sleeping process: `exe 600`, `python <tmp>/bin/<script> args...` (what ps shows for a dev tool run by an
         interpreter), or `python -c ... args...`."""
         if script:
-            path = os.path.join(self.tmp, "bin", script)
+            path = os.path.join(self.tmp, "bin", script)  # an absolute script path is kept as is
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").write(SLEEP + "\n")
         cmd = [exe, "600"] if exe else [sys.executable, path, *args] if script else [sys.executable, "-c", SLEEP, *args]
@@ -70,6 +70,17 @@ class Machine(unittest.TestCase):
             if str(p.pid) in (J.sh(["ps", "-o", "pid=", "-p", str(p.pid)]) or "") and (exe or args[-1] in (J.sh(["ps", "-o", "args=", "-p", str(p.pid)]) or "")):
                 break
             time.sleep(0.05)
+        return p
+
+    def orphan(self, name="gone"):
+        """A dev server whose program lives in a worktree that is then deleted (what a removed worktree leaves behind)."""
+        wt = os.path.join(self.root, name)
+        script = os.path.join(wt, "node_modules", ".bin", "next")
+        os.makedirs(os.path.dirname(script))
+        p = self.plant("dev", script=script)
+        time.sleep(0.5)  # python opens its script just after exec: delete the worktree only once it runs
+        self.assertIsNone(p.poll())
+        shutil.rmtree(wt)
         return p
 
     def claude(self, cwd):
@@ -102,7 +113,7 @@ class Machine(unittest.TestCase):
 
     def test_orphan_in_deleted_worktree_is_listed_then_stopped(self):
         self.config(enabled=True)
-        p = self.plant(os.path.join(self.root, "gone", "node_modules", ".bin", "next"))
+        p = self.orphan()
         shell = self.plant(f"cd {self.root}/feat/kept; ls `{self.live}`&&(cd {self.live}/app)|x")  # a live path inside shell syntax
         dry = self.sweep()
         self.assertEqual(self.kinds(dry).get(p.pid), "stop-orphan")
@@ -154,7 +165,7 @@ class Machine(unittest.TestCase):
 
     def test_apply_refused_when_opt_in_is_off(self):
         self.config()
-        p = self.plant(os.path.join(self.root, "gone", "server.js"))
+        p = self.orphan()
         code, out = self.run_main("--apply")
         self.assertEqual(code, 1)
         self.assertIn("machine_sweep.enabled=true", out)
@@ -266,7 +277,7 @@ class Machine(unittest.TestCase):
     # ---- round 4: codex review ----
 
     def test_roots_that_are_not_a_list_of_paths_plan_nothing(self):
-        p = self.plant(os.path.join(self.root, "gone", "server.js"))
+        p = self.orphan()
         json.dump({"machine_sweep": {"enabled": True, "worktree_roots": self.root}}, open(os.path.join(self.home, "config.json"), "w"))
         res = self.sweep()
         self.assertEqual(res["roots"], [])
@@ -298,6 +309,48 @@ class Machine(unittest.TestCase):
         self.config(enabled=True)
         dev = self.plant("dev", cwd=os.path.join(self.root, "feat", "kept", "app"), script="yarn.js", aged=True)
         self.assertEqual(self.kinds(self.sweep()).get(dev.pid), "stop-idle")
+
+    # ---- round 5: codex review ----
+
+    def test_an_argument_alone_is_not_ownership(self):
+        self.config(enabled=True)
+        f = os.path.join(self.root, "gone", "notes.txt")
+        editor = self.plant(f)  # an editor opened from elsewhere on a deleted worktree's file
+        res = self.sweep("--apply")
+        self.assertNotIn(editor.pid, self.kinds(res))
+        self.assertTrue(any(str(editor.pid) in u for u in res["not_sure"]), res["not_sure"])
+        self.assertIsNone(editor.poll())
+
+    def test_an_unreadable_folder_is_not_a_deleted_one(self):
+        self.config(enabled=True)
+        locked = os.path.join(self.root, "locked")
+        script = os.path.join(locked, "live", "serve.py")
+        os.makedirs(os.path.dirname(script))
+        p = self.plant("x", script=script)
+        time.sleep(0.5)  # running before the folder is locked
+        self.assertIsNone(p.poll())
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o755)
+        self.assertNotIn(p.pid, self.kinds(self.sweep()))
+
+    def test_nested_live_worktree_keeps_its_test_db(self):
+        nested = os.path.join(self.root, "feat", "team", "foo")
+        os.makedirs(nested)
+        open(os.path.join(nested, ".git"), "w").write("gitdir: /nowhere\n")
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "foo-test-db-ab12-postgres-1\n"})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            res = self.sweep()
+        self.assertFalse(any(a["kind"] == "rm-test-db" for a in res["actions"]), res["actions"])
+
+    def test_a_falsy_invalid_root_setting_does_not_fall_back_to_the_host(self):
+        host = mock.Mock(worktree_roots=lambda: [self.root])
+        with mock.patch.object(J.bosshost, "get", lambda cfg: host):
+            for bad in (False, 0, "", {}):
+                json.dump({"machine_sweep": {"enabled": True, "worktree_roots": bad}}, open(os.path.join(self.home, "config.json"), "w"))
+                self.assertEqual(self.sweep()["roots"], [], bad)
+            self.config(enabled=True, worktree_roots=[])  # an empty list asks the host
+            self.assertEqual(self.sweep()["roots"], [self.root])
 
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)

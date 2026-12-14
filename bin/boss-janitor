@@ -26,7 +26,7 @@ What a sweep does, each rule keeping anything it is not sure of:
              ledger changed meanwhile.
 
   machine    machine-wide, every project, under the worktree roots (config machine_sweep.worktree_roots, else the host's):
-             a process whose command points into a deleted worktree (stop-orphan); a claude session whose cwd is in one
+             a process whose program or cwd is in a deleted worktree (stop-orphan); a claude session whose cwd is in one
              (stop-session); next dev, next-server, tsx watch, vitest --watch, playwright, headless chrome or yarn dev
              3+ h old under 1% CPU in a live worktree no claude session works in (stop-idle; with a session it is only
              listed); with machine_sweep.test_db_pattern set (a regex, group `slug` = the worktree folder name), docker
@@ -627,8 +627,8 @@ OPT_IN = "bosskit.py config set --level user machine_sweep.enabled=true --apply"
 def machine_roots(cfg):
     """(roots, missing): the resolved, existing worktree roots (config machine_sweep.worktree_roots, else the host's) and the
     configured ones that do not exist now. Anything but a list of absolute paths gives no roots: nothing is planned."""
-    found = (cfg.get("machine_sweep") or {}).get("worktree_roots") or []
-    if not found:
+    found = (cfg.get("machine_sweep") or {}).get("worktree_roots", [])
+    if found == []:  # only an absent setting or an empty list asks the host; false, "" or {} plan nothing
         try:
             found = bosshost.get(cfg).worktree_roots()
         except (SystemExit, Exception):
@@ -639,6 +639,17 @@ def machine_roots(cfg):
     return sorted({os.path.realpath(r) for r in found if os.path.isdir(r)}), [r for r in found if not os.path.isdir(r)]
 
 
+def present(path):
+    """True (exists), False (confirmed absent) or None (cannot tell: permission or I/O error)."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
 def worktree_of(path, roots):
     """(root, worktree, alive) for a path below a root, else None. alive: True, False (deleted), None (cannot tell).
     A worktree is <root>/<a> with a .git, or <root>/<a>/<b> (a branch prefix folder such as feat/)."""
@@ -647,47 +658,60 @@ def worktree_of(path, roots):
         return None
     rel = path[len(root) + 1:].split("/")
     a = os.path.join(root, rel[0])
-    if os.path.exists(os.path.join(a, ".git")) or not os.path.isdir(a):
-        return root, a, os.path.isdir(a)
+    here, git = present(a), present(os.path.join(a, ".git"))
+    if not here or git is None:
+        return root, a, here
+    if git:
+        return root, a, True
     if len(rel) > 1 and rel[1]:
         b = os.path.join(a, rel[1])
-        return root, b, os.path.isdir(b)
+        return root, b, present(b)
     return root, a, None
 
 
-def live_slugs(roots):
-    """The folder names of every live worktree under the roots (what a test-DB container name carries)."""
-    out = set()
-    for root in roots:
-        for a in os.listdir(root):
-            d = os.path.join(root, a)
-            if os.path.exists(os.path.join(d, ".git")):
-                out.add(a)
-            elif os.path.isdir(d):  # the same rule as worktree_of(): <root>/<a>/<b> is alive when it exists
-                out |= {b for b in os.listdir(d) if os.path.isdir(os.path.join(d, b))}
+def live_slugs(roots, depth=4):
+    """Every folder name under the roots down to a worktree (a .git) or *depth* levels: a test-DB container whose slug is
+    any of them is kept. None when a folder cannot be read (then no container counts as orphaned)."""
+    out, todo = set(), [(r, 0) for r in roots]
+    while todo:
+        d, level = todo.pop()
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return None
+        for n in names:
+            p = os.path.join(d, n)
+            if os.path.isdir(p) and not os.path.islink(p):
+                out.add(n)
+                if level + 1 < depth and not os.path.exists(os.path.join(p, ".git")):
+                    todo.append((p, level + 1))
     return out
 
 
 INTERPRETERS = re.compile(r"(node|nodejs|bun|deno|python[\d.]*|Python)$")
 
 
+def program(args):
+    """(path, rest, bundle): what a command line runs (argv[0], or an interpreter's script) and the arguments after it;
+    bundle when it is a macOS app's own program (Google Chrome.app/.../MacOS/Google Chrome), whose name may hold spaces."""
+    app = re.match(r".*?/([^/]+)\.app/Contents/MacOS/(\1)(?=\s|$)", args)
+    argv = [args[:app.end()]] + args[app.end():].split() if app else args.split()
+    if not argv:
+        return "", [], False
+    if INTERPRETERS.match(os.path.basename(argv[0])):  # Python.app/.../MacOS/Python included
+        i = next((i for i, a in enumerate(argv[1:], 1) if not a.startswith("-")), None)
+        return (argv[i], argv[i + 1:], False) if i else ("", [], False)
+    return argv[0], argv[1:], bool(app)
+
+
 def dev_tool(args):
     """Whether a command line runs a dev tool, judged by the program (argv[0], or an interpreter's script, without its
     extension) and its subcommand, never by a substring of the other arguments."""
-    # a macOS bundle whose program is named after the app (Google Chrome.app/.../MacOS/Google Chrome): spaces allowed
-    app = re.match(r".*?/([^/]+)\.app/Contents/MacOS/(\1)(?=\s|$)", args)
-    argv = [app.group(1)] + args[app.end():].split() if app else args.split()
-    if not argv:
-        return False
-    name, rest = os.path.basename(argv[0]), argv[1:]
-    if ("chrom" in name.lower() if app else name in ("chrome", "chromium")) and \
+    path, rest, app = program(args)
+    name = os.path.basename(path) if app else os.path.splitext(os.path.basename(path))[0]
+    if ("chrom" in name.lower() if app else os.path.basename(path) in ("chrome", "chromium")) and \
             any(a == "--headless" or a.startswith("--headless=") for a in rest):  # a full Chrome or Chromium run headless
         return True
-    if INTERPRETERS.match(name):
-        i = next((i for i, a in enumerate(rest) if not a.startswith("-")), None)
-        if i is None:
-            return False
-        name, rest = os.path.splitext(os.path.basename(rest[i]))[0], rest[i + 1:]
     sub = rest[0] if rest else ""
     return (name == "next" and sub == "dev" or name.startswith("next-server") or name == "tsx" and sub == "watch"
             or name == "vitest" and ("--watch" in rest or sub == "watch") or name == "playwright"
@@ -724,7 +748,12 @@ def machine_plan(cfg, table=None):
 
     def split(h):  # a name cut at a space or shell syntax (`feature one`, `feature(foo)`): a longer sibling makes it unclear
         parent, base = os.path.dirname(h[1]), os.path.basename(h[1])
-        return h[2] is False and os.path.isdir(parent) and any(e != base and e.startswith(base) for e in os.listdir(parent))
+        if h[2] is not False or not os.path.isdir(parent):
+            return False
+        try:
+            return any(e != base and e.startswith(base) for e in os.listdir(parent))
+        except OSError:  # cannot list it: cannot rule a cut name out
+            return True
     for pid, r in sorted(table.items()) if roots else ():
         if pid <= 1 or pid in mine:
             continue
@@ -752,7 +781,11 @@ def machine_plan(cfg, table=None):
         live = {h[1]: h for h in hits if h and h[2]}
         if None in hits or any(h[2] is None or split(h) for h in hits):  # outside the roots after resolving, or unclear
             unsure.append(f"pid {pid} {mb}MB points into {', '.join(paths)}, not a worktree it can tie: left alone")
-        elif not live:  # every path it names is a deleted worktree
+        elif not live and not any((h or (0, 0, True))[2] is False for h in
+                                  (worktree_of(os.path.realpath(program(r["args"])[0] or "/"), roots), worktree_of(cwd, roots))):
+            # it only mentions a deleted worktree (an editor on one of its files): its program and cwd are elsewhere
+            unsure.append(f"pid {pid} {mb}MB only mentions {', '.join(paths)}; its program and cwd are elsewhere: left alone")
+        elif not live:  # every path it names is a deleted worktree, and its program or cwd is in one
             act("stop-orphan", r, f"points into deleted worktree {os.path.relpath(hits[0][1], hits[0][0])} (age {age})")
         elif dev_tool(r["args"]) and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU:
             names = ", ".join(os.path.relpath(w, h[0]) for w, h in live.items())
@@ -766,7 +799,9 @@ def machine_plan(cfg, table=None):
         unsure.append(f"docker step skipped: worktree root(s) {', '.join(missing)} not available")
     elif pattern and roots:
         alive_names, rx = live_slugs(roots), re.compile(pattern)
-        for name in (sh(["docker", "ps", "-a", "--format", "{{.Names}}"]) or "").splitlines():
+        if alive_names is None:
+            unsure.append("docker step skipped: a folder under the worktree roots cannot be read")
+        for name in (sh(["docker", "ps", "-a", "--format", "{{.Names}}"]) or "").splitlines() if alive_names is not None else ():
             m = rx.match(name)
             slug = m.groupdict().get("slug") if m else None  # only the named group: never a guess from another group
             if m and not slug:

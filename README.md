@@ -556,7 +556,7 @@ Once on, `--apply` acts and the pane's **Cleanup** button gains the step. Off, `
 
 | Action | What it stops |
 |--------|---------------|
-| `stop-orphan` | a process whose command line points into a worktree that no longer exists |
+| `stop-orphan` | a process whose program (its executable or script) or working directory is in a worktree that no longer exists, and that names no live one; a process that only mentions a deleted worktree in its arguments (an editor on one of its files) is NOT SURE |
 | `stop-session` | a `claude` session whose working directory is inside a deleted worktree |
 | `stop-idle` | `next dev`, `next-server`, `tsx watch`, `vitest --watch`, `playwright`, headless Chrome or Chromium (`--headless`, or `chrome-headless-shell`) or `yarn dev` (known by the program or an interpreter's script, never by an argument), 3+ hours old under 1% CPU, in live worktrees (named in its command line or holding its working directory) none of which a `claude` session works in (with a session, or when sessions cannot be read, it is only listed) |
 | `rm-test-db` | only with `machine_sweep.test_db_pattern` set, for example `^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres\|redis)-1$`: docker containers whose named `slug` group names no live worktree, and their named volumes; skipped while a configured root is unavailable |
