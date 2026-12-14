@@ -53,21 +53,21 @@ class Machine(unittest.TestCase):
     def config(self, **ms):
         json.dump({"machine_sweep": {"worktree_roots": [self.root], **ms}}, open(os.path.join(self.home, "config.json"), "w"))
 
-    def plant(self, *args, cwd=None, exe=None, aged=False, script=None):
-        """A sleeping process: `exe 600`, `python <tmp>/bin/<script> args...` (what ps shows for a dev tool run by an
-        interpreter), or `python -c ... args...`."""
+    def plant(self, *args, cwd=None, exe=None, aged=False, script=None, args_before=()):
+        """A sleeping process: `exe 600`, `python [args_before] <tmp>/bin/<script> args...` (what ps shows for a dev tool
+        run by an interpreter), or `python -c ... args...`."""
         if script:
             path = os.path.join(self.tmp, "bin", script)  # an absolute script path is kept as is
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").write(SLEEP + "\n")
-        cmd = [exe, "600"] if exe else [sys.executable, path, *args] if script else [sys.executable, "-c", SLEEP, *args]
+        cmd = [exe, "600"] if exe else [sys.executable, *args_before, path, *args] if script else [sys.executable, "-c", SLEEP, *args]
         p = subprocess.Popen(cmd, cwd=cwd or self.tmp,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
         if aged:
             self.aged.add(p.pid)
         for _ in range(50):  # until ps lists it with its final command line
-            if str(p.pid) in (J.sh(["ps", "-o", "pid=", "-p", str(p.pid)]) or "") and (exe or args[-1] in (J.sh(["ps", "-o", "args=", "-p", str(p.pid)]) or "")):
+            if cmd[-1] in (J.sh(["ps", "-o", "args=", "-p", str(p.pid)]) or ""):
                 break
             time.sleep(0.05)
         return p
@@ -351,6 +351,43 @@ class Machine(unittest.TestCase):
                 self.assertEqual(self.sweep()["roots"], [], bad)
             self.config(enabled=True, worktree_roots=[])  # an empty list asks the host
             self.assertEqual(self.sweep()["roots"], [self.root])
+
+    # ---- round 6: codex review ----
+
+    def test_a_deep_live_worktree_keeps_its_test_db(self):
+        deep = os.path.join(self.root, "feat", "team", "component", "topic", "foo")
+        os.makedirs(deep)
+        open(os.path.join(deep, ".git"), "w").write("gitdir: /nowhere\n")
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "foo-test-db-ab12-postgres-1\n"})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            res = self.sweep()
+        self.assertFalse(any(a["kind"] == "rm-test-db" for a in res["actions"]), res["actions"])
+
+    def test_an_interpreter_option_value_is_not_its_program(self):
+        self.config(enabled=True)
+        p = self.plant(script="serve.py", args_before=["-W", os.path.join(self.root, "gone", "bootstrap.js")])
+        self.assertNotIn(p.pid, self.kinds(self.sweep()))
+
+    def test_an_lsof_diagnostic_is_not_a_cwd(self):
+        out = mock.Mock(stdout="p123\nn/x/ok\np456\nnreadlink: Permission denied\n")
+        with mock.patch.object(J.subprocess, "run", lambda *a, **k: out):
+            self.assertEqual(J.cwds([123, 456]), {123: "/x/ok"})
+
+    def test_a_process_tied_only_by_its_cwd(self):
+        self.config(enabled=True)
+        wt = os.path.join(self.root, "gone-cwd")
+        os.makedirs(wt)
+        server = self.plant(script="server.py", cwd=wt)
+        exe = os.path.join(self.tmp, "bin", "zsh")
+        os.symlink(shutil.which("sleep"), exe)
+        shell = self.plant(exe=exe, cwd=wt)
+        time.sleep(0.5)
+        shutil.rmtree(wt)
+        res = self.sweep()
+        self.assertEqual(self.kinds(res).get(server.pid), "stop-orphan")
+        self.assertNotIn(shell.pid, self.kinds(res))  # a terminal in a deleted folder is left to its user
+        self.assertTrue(any(str(shell.pid) in u for u in res["not_sure"]), res["not_sure"])
 
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)

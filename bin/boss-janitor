@@ -124,7 +124,7 @@ def cwds(pids):
     for line in raw.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
-        elif line.startswith("n") and pid:
+        elif line.startswith("n/") and pid:  # an absolute path; anything else is an lsof diagnostic: cwd unknown
             out[pid] = line[1:]
     return out
 
@@ -669,9 +669,10 @@ def worktree_of(path, roots):
     return root, a, None
 
 
-def live_slugs(roots, depth=4):
-    """Every folder name under the roots down to a worktree (a .git) or *depth* levels: a test-DB container whose slug is
-    any of them is kept. None when a folder cannot be read (then no container counts as orphaned)."""
+def live_slugs(roots, depth=6):
+    """Every folder name under the roots down to each worktree (a .git): a test-DB container whose slug is any of them is
+    kept. None when a folder cannot be read or the walk stops at *depth* above an unexplored folder: then no container
+    counts as orphaned."""
     out, todo = set(), [(r, 0) for r in roots]
     while todo:
         d, level = todo.pop()
@@ -683,24 +684,31 @@ def live_slugs(roots, depth=4):
             p = os.path.join(d, n)
             if os.path.isdir(p) and not os.path.islink(p):
                 out.add(n)
-                if level + 1 < depth and not os.path.exists(os.path.join(p, ".git")):
+                if not os.path.exists(os.path.join(p, ".git")):
+                    if level + 1 >= depth:
+                        return None
                     todo.append((p, level + 1))
     return out
 
 
 INTERPRETERS = re.compile(r"(node|nodejs|bun|deno|python[\d.]*|Python)$")
+SHELLS = re.compile(r"-?(zsh|bash|sh|fish|dash|ksh|tcsh|csh|login)$")  # a terminal: never stopped, only listed
 
 
-def program(args):
+def program(args, strict=False):
     """(path, rest, bundle): what a command line runs (argv[0], or an interpreter's script) and the arguments after it;
-    bundle when it is a macOS app's own program (Google Chrome.app/.../MacOS/Google Chrome), whose name may hold spaces."""
+    bundle when it is a macOS app's own program (Google Chrome.app/.../MacOS/Google Chrome), whose name may hold spaces.
+    strict: an interpreter option without `=` before the script may take the next token as its value (node --require x
+    y.js), so the script is not known: path ''."""
     app = re.match(r".*?/([^/]+)\.app/Contents/MacOS/(\1)(?=\s|$)", args)
     argv = [args[:app.end()]] + args[app.end():].split() if app else args.split()
     if not argv:
         return "", [], False
     if INTERPRETERS.match(os.path.basename(argv[0])):  # Python.app/.../MacOS/Python included
         i = next((i for i, a in enumerate(argv[1:], 1) if not a.startswith("-")), None)
-        return (argv[i], argv[i + 1:], False) if i else ("", [], False)
+        if not i or strict and any("=" not in a for a in argv[1:i]):
+            return "", [], False
+        return argv[i], argv[i + 1:], False
     return argv[0], argv[1:], bool(app)
 
 
@@ -728,7 +736,10 @@ def machine_plan(cfg, table=None):
     spared = [os.path.realpath(x) for x in [bosskit.KIT] + [b.get("worktree") for b in bosskit.registry().values()
                                                             if isinstance(b, dict)] if x]
     claude = [pid for pid, r in table.items() if os.path.basename((r["args"].split() or [""])[0]) == "claude"]
-    cwd_of = {pid: os.path.realpath(c) for pid, c in cwds(claude).items()} if roots and claude else {}
+    # one lsof for every process of this user: a cwd ties a process to a worktree as well as its command line does
+    # (ancestors included: the claude session running this sweep is one, and its worktree counts as having a session)
+    all_cwd = {pid: os.path.realpath(c) for pid, c in cwds(sorted(p for p in table if p > 1)).items()} if roots else {}
+    cwd_of = {pid: all_cwd[pid] for pid in claude if pid in all_cwd}
     sessions = {hit[1] for hit in (worktree_of(c, roots) for c in cwd_of.values()) if hit and hit[2]}
     # lsof missing, failed or timed out, or a live claude pid unread: sessions are unknown (an exited pid has none)
     known = all(p in cwd_of or not alive(p) for p in claude)
@@ -744,7 +755,7 @@ def machine_plan(cfg, table=None):
     # idle dev tools are candidates even when they name no path: `yarn dev` run inside a worktree shows only in its cwd
     devs = {pid for pid, r in table.items() if roots and pid not in cwd_of and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU
             and dev_tool(r["args"])}
-    cand_cwd = cwds(sorted({p for p, n in named.items() if n} | devs))  # one more lsof: a candidate's cwd counts as a path
+    cand_cwd = all_cwd
 
     def split(h):  # a name cut at a space or shell syntax (`feature one`, `feature(foo)`): a longer sibling makes it unclear
         parent, base = os.path.dirname(h[1]), os.path.basename(h[1])
@@ -762,7 +773,7 @@ def machine_plan(cfg, table=None):
             if hit and hit[2] is False and not any(under(cwd_of[pid], s) for s in spared):
                 act("stop-session", r, f"claude session in deleted worktree {os.path.relpath(hit[1], hit[0])}")
             continue
-        if not named.get(pid) and pid not in devs:
+        if not named.get(pid) and pid not in devs and not (pid in all_cwd and worktree_of(all_cwd[pid], roots)):
             continue
         mb, age = r.get("rss", 0) // 1024, age_txt(r["age"])
         if pid not in cand_cwd and alive(pid):
@@ -770,7 +781,7 @@ def machine_plan(cfg, table=None):
                 unsure.append(f"pid {pid} {mb}MB names a worktree path but its cwd cannot be read: left alone")
             continue
         # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
-        paths = [os.path.realpath(t) for t in named[pid]]
+        paths = [os.path.realpath(t) for t in named.get(pid, [])]
         cwd = os.path.realpath(cand_cwd.get(pid, "/"))
         if any(under(t, s) for t in paths + [cwd] for s in spared):
             continue
@@ -782,9 +793,12 @@ def machine_plan(cfg, table=None):
         if None in hits or any(h[2] is None or split(h) for h in hits):  # outside the roots after resolving, or unclear
             unsure.append(f"pid {pid} {mb}MB points into {', '.join(paths)}, not a worktree it can tie: left alone")
         elif not live and not any((h or (0, 0, True))[2] is False for h in
-                                  (worktree_of(os.path.realpath(program(r["args"])[0] or "/"), roots), worktree_of(cwd, roots))):
+                                  (worktree_of(os.path.realpath(program(r["args"], strict=True)[0] or "/"), roots),
+                                   worktree_of(cwd, roots))):
             # it only mentions a deleted worktree (an editor on one of its files): its program and cwd are elsewhere
             unsure.append(f"pid {pid} {mb}MB only mentions {', '.join(paths)}; its program and cwd are elsewhere: left alone")
+        elif not live and SHELLS.match(os.path.basename((r["args"].split() or [""])[0])):
+            unsure.append(f"pid {pid} {mb}MB a shell in deleted worktree {os.path.relpath(hits[0][1], hits[0][0])}: left to its user")
         elif not live:  # every path it names is a deleted worktree, and its program or cwd is in one
             act("stop-orphan", r, f"points into deleted worktree {os.path.relpath(hits[0][1], hits[0][0])} (age {age})")
         elif dev_tool(r["args"]) and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU:
