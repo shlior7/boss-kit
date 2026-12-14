@@ -160,6 +160,13 @@ class Superset(unittest.TestCase):
                 bosshost.get({}, "superset").pages("w1", timeout=1)
             self.assertLess(time.time() - start, 3)
 
+    def test_worktree_roots_are_the_folder_below_worktrees(self):
+        rows = [{"worktreePath": "/u/.host/worktrees/acme-app/feat/x"}, {"worktreePath": "/u/.host/worktrees/acme-app/main"},
+                {"worktreePath": "/u/.host/worktrees/tools/worktrees"},  # a workspace folder itself named worktrees
+                {"worktreePath": "/u/.host/projects/solo"}, {"worktreePath": ""}]
+        h = self.host({}, {"workspaces list --local": json.dumps(rows)})
+        self.assertEqual(h.worktree_roots(), ["/u/.host/worktrees/acme-app", "/u/.host/worktrees/tools"])
+
 
 if __name__ == "__main__":
     unittest.main()

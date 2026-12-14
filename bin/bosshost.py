@@ -211,6 +211,10 @@ class Host:
         """One worker; {} when it is gone, None when the host could not be read."""
         return next((w for w in self.workers([wid]) if w.get("id", "").startswith(wid[:8]) or wid.startswith(w.get("id", "\0"))), {})
 
+    def worktree_roots(self):
+        """The folders the host makes worktrees in, one per repo (the machine sweep's roots); [] when it cannot say."""
+        return []
+
     def worktree(self, wid, timeout=None):
         """A worker's worktree path ('' when unknown), from the workers listing: a host's worker() may not carry it.
         *timeout* caps a host call that can take one (the prompt hook's lookup)."""

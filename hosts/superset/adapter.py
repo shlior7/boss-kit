@@ -58,6 +58,16 @@ class Host(bosshost.Host):
         rows = _json(self.sh("workspaces", "list", "--local", "--json", timeout=timeout), [])
         return rows if isinstance(rows, list) else rows.get("workspaces", [])
 
+    def worktree_roots(self):
+        """<...>/worktrees/<repo> of every local workspace: the per-repo folders the host makes worktrees in."""
+        out = set()
+        for w in self._local():
+            parts = (w.get("worktreePath") or "").split("/")
+            i = len(parts) - 2 - parts[-2::-1].index("worktrees") if "worktrees" in parts[:-1] else -1  # never the last part
+            if i >= 0:
+                out.add("/".join(parts[:i + 2]))
+        return sorted(out)
+
     def worktree(self, ws, timeout=None):
         """From `workspaces list` (the snapshot has no worktree path): one quick local call; '' when archived or timed out."""
         w = next((w for w in self._local(timeout or 40) if (w.get("id", "").startswith(ws[:8]) or ws.startswith(w.get("id") or "\0"))

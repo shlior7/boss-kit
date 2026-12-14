@@ -63,7 +63,7 @@ flowchart LR
 | `bin/boss-migrate` | Moves an older kit's project data into the data root |
 | `bin/boss-status-ask` | Sends the standard six-question status check to a worker session before a cleanup (the status layover) |
 | `bin/boss-close` | `boss-host close` and `close-dead` under their old name: closes a worker's terminals the way its host does |
-| `bin/boss-janitor` | Makes room on the machine for this boss's project: `status` (memory, swap, what a sweep would do), `sweep` (idle orphan dev processes, dead tabs, old temp worktrees and session dirs, and the ledger) and `ledger` (moves stale `ledger.md` content to `ledger-archive/<YYYY-MM>.md`, never deletes); a dry run unless `--apply` and config `janitor` is `apply`; `janitor.off` in the data home turns it off |
+| `bin/boss-janitor` | Makes room on the machine for this boss's project: `status` (memory, swap, what a sweep would do), `sweep` (idle orphan dev processes, dead tabs, old temp worktrees and session dirs, and the ledger) and `ledger` (moves stale `ledger.md` content to `ledger-archive/<YYYY-MM>.md`, never deletes); a dry run unless `--apply` and config `janitor` is `apply`; `janitor.off` in the data home turns it off. `machine [--apply] [--json]` is the opt-in [machine sweep](#machine-sweep) |
 | `bin/boss-watch-done.sh` | `boss-host watch` under its old name and argument order (`<worker> <terminal> [<branch>]`), for bosses still on the old prompt |
 | `bin/boss-merge` | Squash-merges one PR only when it is safe: verified head, mergeable, review threads answered, checks green |
 | `bin/boss-close-pr` | Closes a PR only after the user's OK was logged (`close-ok`): the close twin of `boss-merge` |
@@ -188,6 +188,7 @@ bin/bosskit.py config set --level boss host=<plugin> models.strong=fable --apply
 | `proof` | `demo` | UI proof: `demo` (a recorded demo, mandatory for UI-heavy work), or `screenshots` (a page of screenshots is enough) |
 | `cleanup` | `ask` | finished workspaces: `ask` before archiving each, or `auto` (a standing OK; it still asks for research workspaces and leftovers) |
 | `report` | `{"style": "action-first", "verbosity": "short"}` | how the boss reports: `action-first` or `voice`; `short`, `normal` or `detailed` |
+| `machine_sweep` | `{"enabled": false, "worktree_roots": [], "test_db_pattern": ""}` | the [machine sweep](#machine-sweep): `enabled` lets `boss-janitor machine --apply` act and adds it to the **Cleanup** button; `worktree_roots` (`[]` = the host's); `test_db_pattern`, a regex whose group `slug` is a worktree folder name (`""` = no docker step) |
 
 `bin/bosskit.py instructions` turns these into a **settings in effect** block, loaded right after the host commands, that says in plain words what is on: which kinds the boss and its workers may post (and nothing else), the `GitHub:` line every dispatch carries in place of the host commands' PR-comment line, who marks ready, the merge method, proof, cleanup and reports.
 
@@ -198,7 +199,7 @@ bin/bosskit.py config set --level boss host=<plugin> models.strong=fable --apply
 Run `/boss` in the worktree that will be the boss. When no project resolves there, it onboards instead of loading. Onboarding is a form: the questions live in one file, [`skills/boss/questions.json`](skills/boss/questions.json), which the skill and `bin/boss-init` both read.
 
 1. **Detect** (`bin/bosskit.py onboard questions`, read-only): it runs `detect` (each installed host plugin, this session's id, the `gh` login, the git remote and default branch, the projects in `$BOSS_HOME`) and answers what it can: host, project name, repo, base branch, login. Those are written as detected, never asked. A question whose value this machine already sets (pages from the org layer, say) is skipped too.
-2. **Ask** with Claude Code's question form, one call of at most four questions (two calls at most): **what should be posted on the PR** (check any, none is valid; a status note carries the proof links, boss notes are the verify and merge notes), where pages go, cleanup (ask each time, or archive and tell me), and report style; then whether this is the main boss or a domain boss, UI proof (demo or screenshots) and wake on mail. Models, effort, merge method, draft, PR body, comment style, ready, deck buttons and the boss's name keep their defaults. Merging is not asked: the boss never merges without your OK, and it says so.
+2. **Ask** with Claude Code's question form, one call of at most four questions (two calls at most): **what should be posted on the PR** (check any, none is valid; a status note carries the proof links, boss notes are the verify and merge notes), where pages go, cleanup (ask each time, or archive and tell me), and report style; then whether this is the main boss or a domain boss, UI proof (demo or screenshots), wake on mail and the machine sweep (default no). Models, effort, merge method, draft, PR body, comment style, ready, deck buttons and the boss's name keep their defaults. Merging is not asked: the boss never merges without your OK, and it says so.
 3. **One open question, in chat:** "Tell me your expectations of me as the boss of your project: how you want me to work, what to never do, what good looks like." Your free reply goes to the project's `BOSS.md` under `## Expectations`, as written, which every later session loads.
 4. **Write**, with no confirm step: answering is the consent. `boss-init --answers` for a new project, `onboard apply --apply` for an existing one: each config file and `BOSS.md` merged, the boss marker added to `CLAUDE.local.md`, every changed file copied to `<file>.bak-<time>` first. One short summary lists each file and the undo; change anything else later with `bosskit.py config set --level project KEY=VALUE` (see `bosskit.py config show`). Without `--apply`, `onboard apply` is a dry run that prints the full resolved config.
 
@@ -541,6 +542,26 @@ In a dispatched worker's own session the same pane shows that worker's status. I
 - **Warning line**, when it applies: context at 60% or more, the branch behind `origin/<base>`, CI red, the PR has no DONE comment after the agent went idle, `kit updated · restart: claude --continue` once the kit on disk is newer than the one this pane loaded.
 - **Links:** proof (`page ↗`, `demo ↗`), `PR ↗`, `boss ↗` (opens the boss's workspace), then context % and the refresh age.
 - **Files:** the worker's pane writes its task progress to `<worktree>/.boss-worker/status.json` on each refresh and turn end, and keeps `.boss-worker/` in the worktree's `.git/info/exclude`, so neither file is committed.
+
+## Machine sweep
+
+Leftover dev servers from deleted worktrees pile up and eat memory. `bin/boss-janitor machine` frees it, machine-wide, by stopping only what it can prove belongs to nothing alive. It is **off by default**: without the opt-in it only lists.
+
+```bash
+bin/boss-janitor machine --json     # read-only: what it would stop, and what it is not sure about
+python3 bin/bosskit.py config set --level user machine_sweep.enabled=true --apply   # opt in (or answer yes in /boss onboard)
+```
+
+Once on, `--apply` acts and the pane's **Cleanup** button gains the step. Off, `--apply` is refused and names the config line above. It looks under the worktree roots: config `machine_sweep.worktree_roots` (a list of absolute paths; anything else plans nothing), else the folders the host plugin makes worktrees in. A worktree is alive when `<root>/<a>` has a `.git`, or `<root>/<a>/<b>` exists.
+
+| Action | What it stops |
+|--------|---------------|
+| `stop-orphan` | a process whose program (its executable or script) or working directory is in a worktree that no longer exists, and that names no live one; a process that only mentions a deleted worktree in its arguments (an editor on one of its files) is NOT SURE |
+| `stop-session` | a `claude` session whose working directory is inside a deleted worktree |
+| `stop-idle` | `next dev`, `next-server`, `tsx watch`, `vitest --watch`, `playwright`, headless Chrome or Chromium (`--headless`, or `chrome-headless-shell`) or `yarn dev` (known by the program or an interpreter's script, never by an argument), 3+ hours old under 1% CPU, in live worktrees (named in its command line or holding its working directory) none of which a `claude` session works in (with a session, or when sessions cannot be read, it is only listed) |
+| `rm-test-db` | only with `machine_sweep.test_db_pattern` set, for example `^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres\|redis)-1$`: docker containers whose named `slug` group names no live worktree, and their named volumes; skipped while a configured root is unavailable |
+
+Anything it cannot tie to a deleted worktree is printed under **NOT SURE** and left alone, and so is a shell (a terminal) whose working directory is a deleted worktree. It never signals pid 1, itself or its ancestors, the kit, or a registered boss's worktree. Paths in a command line are resolved first, so a symlink into a protected worktree is protected. Right before each action it plans again on fresh state and skips anything no longer eligible. It stops by exact pid (SIGTERM, a short wait, then SIGKILL), skipping a pid reused since the plan. There is nothing to undo: it removes only processes and test-DB containers with their volumes, never a file.
 
 ## Safety rules (from the template; worth knowing before you start)
 

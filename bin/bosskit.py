@@ -107,6 +107,9 @@ DEFAULTS = {
     "proof": "demo",            # UI proof: demo (a recorded demo, mandatory when UI-heavy) | screenshots (screenshots on a page do)
     "janitor": "dry-run",       # bin/boss-janitor sweep: dry-run (only says what it would do) | apply (acts when run with --apply)
     "cleanup": "ask",           # finished workspaces: ask before archiving each | auto (a standing OK, section 8)
+    # bin/boss-janitor machine: enabled lets --apply act and adds the step to the Cleanup button; worktree_roots ([] = the
+    # host's); test_db_pattern, a regex whose group `slug` is a worktree folder name ("" = no docker step)
+    "machine_sweep": {"enabled": False, "worktree_roots": [], "test_db_pattern": ""},
     "report": {"style": "action-first", "verbosity": "short"},  # section 9: action-first | voice; short | normal | detailed
 }
 # The PR comments config's github.comments may allow: kind -> (who posts it, what it is).
@@ -121,6 +124,9 @@ COMMENT_KINDS = {
     "verify": ("boss", "a short note of what you verified, when you mark the PR ready (or, with ready never, once verified)"),
     "merged": ("boss", "a short note after you merge: the merge sha and any follow-up"),
 }
+# What the Cleanup button adds when config machine_sweep.enabled is true (the opt-in is the standing OK for it).
+MACHINE_STEP = (" Then run the machine sweep, `bin/boss-janitor machine --apply`, and report what it stopped and what it left "
+                "under NOT SURE.")
 QUESTIONS = os.path.join(KIT, "skills", "boss", "questions.json")  # the onboarding form: the skill and boss-init read it
 
 
@@ -344,6 +350,8 @@ def resolve_buttons(layers, kind="boss"):
             hidden.append({**r, "prompt": None, "from": name, "how": "hidden"})
         else:
             out.append({**r, "prompt": v, "from": name or r["from"], "how": "override" if name else r["how"]})
+    if kind == "boss" and (merged(layers).get("machine_sweep") or {}).get("enabled") is True:
+        out = [{**r, "prompt": r["prompt"] + MACHINE_STEP} if r["label"] == "Cleanup" and r["how"] != "override" else r for r in out]
     listed = {r["label"] for r in rows}
     out += [{"label": l, "prompt": v, "from": name, "how": "added"} for l, (v, name) in over.items() if v is not None and l not in listed]
     return out + hidden
