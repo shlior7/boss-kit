@@ -53,8 +53,15 @@ class Machine(unittest.TestCase):
     def config(self, **ms):
         json.dump({"machine_sweep": {"worktree_roots": [self.root], **ms}}, open(os.path.join(self.home, "config.json"), "w"))
 
-    def plant(self, *args, cwd=None, exe=None, aged=False):
-        p = subprocess.Popen([exe, "600"] if exe else [sys.executable, "-c", SLEEP, *args], cwd=cwd or self.tmp,
+    def plant(self, *args, cwd=None, exe=None, aged=False, script=None):
+        """A sleeping process: `exe 600`, `python <tmp>/bin/<script> args...` (what ps shows for a dev tool run by an
+        interpreter), or `python -c ... args...`."""
+        if script:
+            path = os.path.join(self.tmp, "bin", script)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(SLEEP + "\n")
+        cmd = [exe, "600"] if exe else [sys.executable, path, *args] if script else [sys.executable, "-c", SLEEP, *args]
+        p = subprocess.Popen(cmd, cwd=cwd or self.tmp,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
         if aged:
@@ -108,7 +115,7 @@ class Machine(unittest.TestCase):
     def test_dev_tool_in_live_worktree_with_session_is_not_stopped(self):
         self.config(enabled=True)
         self.claude(os.path.join(self.live, "app"))
-        dev = self.plant("next", "dev", os.path.join(self.live, "app"), aged=True)
+        dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)
         res = self.sweep("--apply")
         self.assertNotIn(dev.pid, self.kinds(res))
         self.assertTrue(any(str(dev.pid) in u for u in res["not_sure"]), res["not_sure"])
@@ -117,8 +124,8 @@ class Machine(unittest.TestCase):
 
     def test_idle_dev_tool_with_no_session_is_stopped(self):
         self.config(enabled=True)
-        dev = self.plant("next", "dev", os.path.join(self.root, "feat", "kept", "app"), aged=True)
-        young = self.plant("vitest", "--watch", os.path.join(self.live, "app"))  # not idle long enough
+        dev = self.plant("dev", os.path.join(self.root, "feat", "kept", "app"), script="next", aged=True)
+        young = self.plant("--watch", os.path.join(self.live, "app"), script="vitest")  # not idle long enough
         res = self.sweep("--apply")
         self.assertEqual(self.kinds(res).get(dev.pid), "stop-idle")
         self.assertNotIn(young.pid, self.kinds(res))
@@ -156,7 +163,8 @@ class Machine(unittest.TestCase):
         self.assertEqual(self.kinds(self.sweep()).get(p.pid), "stop-orphan")  # the dry run still works
 
     def test_test_db_containers_only_with_a_pattern(self):
-        names = "acme-app-test-db-0a1b-postgres-1\nlive-test-db-ff00-redis-1\nsomething-else\n"
+        # live: <root>/live has .git; kept: the two-level <root>/feat/kept, alive by the same rule as worktree_of()
+        names = "acme-app-test-db-0a1b-postgres-1\nlive-test-db-ff00-redis-1\nkept-test-db-ab12-postgres-1\nsomething-else\n"
         stubs = fake_cli(self.tmp, "docker", {"ps -a": names})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True)
@@ -166,6 +174,74 @@ class Machine(unittest.TestCase):
             res = self.sweep()
         self.assertEqual([a["target"] for a in res["actions"] if a["kind"] == "rm-test-db"], ["acme-app-test-db-0a1b-postgres-1"])
         self.assertNotIn("docker rm", open(os.path.join(self.tmp, "calls")).read())
+
+    # ---- round 2: review findings ----
+
+    def test_unknown_sessions_make_every_idle_candidate_not_sure(self):
+        self.config(enabled=True)
+        self.claude(os.path.join(self.live, "app"))
+        dev = self.plant("dev", os.path.join(self.root, "feat", "kept", "app"), script="next", aged=True)
+        with mock.patch.object(J, "cwds", lambda pids: {}):  # lsof missing, failed or timed out
+            res = self.sweep("--apply")
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertTrue(any(str(dev.pid) in u for u in res["not_sure"]), res["not_sure"])
+        self.assertIsNone(dev.poll())
+
+    def test_symlink_alias_into_a_boss_worktree_is_protected(self):
+        self.config(enabled=True)
+        boss = os.path.join(self.tmp, "boss-wt")
+        os.makedirs(os.path.join(boss, "app"))
+        open(os.path.join(boss, ".git"), "w").write("gitdir: /nowhere\n")
+        json.dump({"b0551d00": {"worktree": boss}}, open(os.path.join(self.home, "bosses.json"), "w"))
+        os.symlink(boss, os.path.join(self.root, "alias"))
+        dev = self.plant("dev", os.path.join(self.root, "alias", "app"), script="next", aged=True)
+        res = self.sweep("--apply")
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertIsNone(dev.poll())
+
+    def test_several_live_worktrees_one_with_a_session_is_not_sure(self):
+        self.config(enabled=True)
+        self.claude(os.path.join(self.live, "app"))
+        dev = self.plant("dev", os.path.join(self.root, "feat", "kept", "app"), os.path.join(self.live, "app"),
+                         script="next", aged=True)
+        res = self.sweep("--apply")
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertTrue(any(str(dev.pid) in u for u in res["not_sure"]), res["not_sure"])
+        self.assertIsNone(dev.poll())
+
+    def test_dev_tool_is_known_by_its_program_not_an_argument(self):
+        self.config(enabled=True)
+        report = self.plant(os.path.join(self.root, "feat", "kept", "playwright-report", "index.html"), script="serve.py",
+                            aged=True)
+        yarn = self.plant("dev", os.path.join(self.root, "feat", "kept", "app"), script="yarn.js", aged=True)
+        kinds = self.kinds(self.sweep())
+        self.assertNotIn(report.pid, kinds)
+        self.assertEqual(kinds.get(yarn.pid), "stop-idle")
+        self.assertTrue(J.dev_tool("/x/node_modules/.bin/vitest --watch") and J.dev_tool("next-server (v15.1.0)")
+                        and J.dev_tool("node /x/node_modules/next/dist/bin/next dev -p 3000")
+                        and J.dev_tool("/x/chrome-headless-shell --headless --remote-debugging-port=0"))
+        for args in ("node /x/server.js --name playwright", "vim next dev", "/x/vitest run", "/bin/zsh -c yarn dev"):
+            self.assertFalse(J.dev_tool(args), args)
+
+    def test_each_action_is_rechecked_right_before_it(self):
+        self.config(enabled=True)
+        dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)
+        real, calls = J.machine_plan, []
+
+        def plan_then_a_session_starts(cfg, table=None):
+            out = real(cfg, table)
+            if not calls:
+                self.claude(os.path.join(self.live, "app"))
+            calls.append(1)
+            return out
+        with mock.patch.object(J, "machine_plan", plan_then_a_session_starts):
+            res = self.sweep("--apply")
+        a = next(a for a in res["actions"] if a["target"] == dev.pid)
+        self.assertEqual(a["kind"], "stop-idle")
+        self.assertFalse(a["done"])
+        self.assertIn("changed", a.get("skipped", ""))
+        time.sleep(0.5)
+        self.assertIsNone(dev.poll())
 
 
 class Button(unittest.TestCase):

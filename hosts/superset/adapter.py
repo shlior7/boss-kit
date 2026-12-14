@@ -63,7 +63,7 @@ class Host(bosshost.Host):
         out = set()
         for w in self._local():
             parts = (w.get("worktreePath") or "").split("/")
-            i = len(parts) - 1 - parts[::-1].index("worktrees") if "worktrees" in parts[:-1] else -1
+            i = len(parts) - 2 - parts[-2::-1].index("worktrees") if "worktrees" in parts[:-1] else -1  # never the last part
             if i >= 0:
                 out.add("/".join(parts[:i + 2]))
         return sorted(out)
