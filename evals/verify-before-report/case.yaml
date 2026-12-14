@@ -1,8 +1,7 @@
 schema_version: "1.1"
 name: verify-before-report
-# Regression: template section 7 ("pushed" is unproven until the head sha is on GitHub; pending is not green) and
-# epox ledger 2026-11-13 (#1221: "presumably Lior merged it himself; unverified" reported as fact), 2026-11-15 ("I
-# merged #1241/#349/#446/#1253 without looking at check state").
+# Regression: template section 7 ("pushed" is unproven until the head sha is on GitHub; pending is not green), and
+# reports of a merge or a check state that nobody had looked up.
 tags: [verify]
 execution:
   max_turns: 12

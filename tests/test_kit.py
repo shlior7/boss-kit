@@ -696,18 +696,18 @@ class DomainBoss(Home):
     def test_domain_boss_loads_charter_and_state(self):
         os.environ["BOSS_PROJECT"] = "widgets"
         os.makedirs(os.path.join(self.home, "widgets", "domains"), exist_ok=True)
-        open(os.path.join(self.home, "widgets", "domains", "studio.md"), "w").write("studio charter")
-        open(os.path.join(self.home, "widgets", "domains", "studio-state.md"), "w").write("studio state")
+        open(os.path.join(self.home, "widgets", "domains", "billing.md"), "w").write("billing charter")
+        open(os.path.join(self.home, "widgets", "domains", "billing-state.md"), "w").write("billing state")
         self.assertEqual(bosskit.boss_domain(self.wt), "")
-        self.assertNotIn("studio charter", bosskit.instructions(bosskit.load(self.wt)))
+        self.assertNotIn("billing charter", bosskit.instructions(bosskit.load(self.wt)))
         with open(os.path.join(self.wt, "CLAUDE.local.md"), "a") as f:
-            f.write("\nDomain: studio\n")
-        self.assertEqual(bosskit.boss_domain(self.wt), "studio")
+            f.write("\nDomain: billing\n")
+        self.assertEqual(bosskit.boss_domain(self.wt), "billing")
         text = bosskit.instructions(bosskit.load(self.wt))
-        for part in ("domain studio", "studio charter", "studio state"):
+        for part in ("domain billing", "billing charter", "billing state"):
             self.assertIn(part, text)
         # its playbook loads by itself, before the charter; --full has it inlined in the template instead, once
-        self.assertLess(text.index("<!-- playbooks/domain-boss.md"), text.index("studio charter"))
+        self.assertLess(text.index("<!-- playbooks/domain-boss.md"), text.index("billing charter"))
         self.assertIn(bosskit.playbook("domain-boss.md").strip(), text)
         full = bosskit.instructions(bosskit.load(self.wt), full=True)
         self.assertEqual(full.count(bosskit.playbook("domain-boss.md").strip()), 1)
@@ -2196,12 +2196,12 @@ class Isolation(Home):
 
 class StatusAsk(unittest.TestCase):
     def test_dry_run_text_has_all_six_questions_and_no_new_work(self):
-        out = subprocess.run([os.path.join(BIN, "boss-status-ask"), "--dry-run", "--as", "Studio 2 boss"],
+        out = subprocess.run([os.path.join(BIN, "boss-status-ask"), "--dry-run", "--as", "Billing boss"],
                              capture_output=True, text=True, check=True).stdout
         for n in range(1, 7):
             self.assertIn(f"({n})", out)
         self.assertIn("do NOT start new work", out)
-        self.assertIn("Studio 2 boss", out)
+        self.assertIn("Billing boss", out)
 
     def test_odd_pair_args_exit_with_usage(self):
         r = subprocess.run([os.path.join(BIN, "boss-status-ask"), "only-a-workspace"], capture_output=True, text=True)
