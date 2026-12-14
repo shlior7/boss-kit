@@ -429,6 +429,55 @@ class Machine(unittest.TestCase):
             self.assertFalse(J.dev_tool(args), args)
         self.assertTrue(J.dev_tool("node --max-old-space-size=4096 /x/node_modules/next/dist/bin/next dev"))
 
+    # ---- round 8: codex review ----
+
+    def test_a_symlinked_branch_folder_keeps_test_dbs_below_it(self):
+        outside = os.path.join(self.tmp, "branches")
+        os.makedirs(os.path.join(outside, "foo"))
+        open(os.path.join(outside, "foo", ".git"), "w").write("gitdir: /nowhere\n")
+        os.symlink(outside, os.path.join(self.root, "fix"))
+        self.assertTrue(self.db_kept("foo"))
+
+    def test_an_interpreter_launched_claude_is_a_session(self):
+        self.config(enabled=True)
+        cli = os.path.join(self.tmp, "lib", "node_modules", "@anthropic-ai", "claude-code", "cli.js")
+        os.makedirs(os.path.dirname(cli))
+        self.plant(script=cli, cwd=os.path.join(self.root, "feat", "kept", "app"))
+        dev = self.plant("dev", os.path.join(self.root, "feat", "kept", "app"), script="next", aged=True)
+        res = self.sweep()
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertTrue(J.claude_session("node /x/node_modules/@anthropic-ai/claude-code/cli.js --resume"))
+        self.assertTrue(J.claude_session("/u/.local/bin/claude"))
+        self.assertFalse(J.claude_session("node /x/claude-notes/server.js"))
+
+    def test_an_argument_alias_into_a_boss_worktree_is_protected(self):
+        self.config(enabled=True)
+        boss = os.path.join(self.tmp, "boss-wt")
+        os.makedirs(boss)
+        json.dump({"b0551d00": {"worktree": boss}}, open(os.path.join(self.home, "bosses.json"), "w"))
+        os.symlink(boss, os.path.join(self.tmp, "boss-alias"))
+        wt = os.path.join(self.root, "gone-arg")
+        os.makedirs(wt)
+        p = self.plant(os.path.join(self.tmp, "boss-alias", "config.js"), script="server.py", cwd=wt)
+        time.sleep(0.5)
+        shutil.rmtree(wt)
+        self.assertNotIn(p.pid, self.kinds(self.sweep("--apply")))
+        self.assertIsNone(p.poll())
+
+    def test_only_the_containers_own_compose_volumes_are_removed(self):
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "acme-app-test-db-0a1b-postgres-1\n",
+                                              "inspect -f {{range": "acme-app-test-db-0a1b_pgdata shared-cache\n",
+                                              "inspect -f {{index": "acme-app-test-db-0a1b\n"})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            res = self.sweep("--apply")
+        a = next(a for a in res["actions"] if a["kind"] == "rm-test-db")
+        self.assertEqual(a["volumes"], ["acme-app-test-db-0a1b_pgdata"])
+        calls = open(os.path.join(self.tmp, "calls")).read()
+        self.assertIn("volume rm acme-app-test-db-0a1b_pgdata", calls)
+        self.assertNotIn("shared-cache", calls.split("inspect")[-1].replace("{{range", ""))
+        self.assertNotIn("volume rm shared-cache", calls)
+
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)
         dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)

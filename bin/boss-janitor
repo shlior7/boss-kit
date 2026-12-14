@@ -694,7 +694,9 @@ def live_slugs(roots, depth=6):
             git = present(os.path.join(p, ".git"))
             if git is None:
                 return None
-            if not git and not os.path.islink(p):
+            if not git and os.path.islink(p):  # a symlinked branch folder: what lies below it is not walked, so unknown
+                return None
+            if not git:
                 if level + 1 >= depth:
                     return None
                 todo.append((p, level + 1))
@@ -722,6 +724,13 @@ def program(args, strict=False):
     return argv[0], argv[1:], bool(app)
 
 
+def claude_session(args):
+    """Whether a command line is a Claude Code session: the native `claude`, or its package run by an interpreter."""
+    prog = program(args)[0]
+    return os.path.basename((args.split() or [""])[0]) == "claude" or os.path.basename(prog) == "claude" \
+        or "/@anthropic-ai/claude-code/" in prog
+
+
 def dev_tool(args):
     """Whether a command line runs a dev tool, judged by the program (argv[0], or an interpreter's script, without its
     extension) and its subcommand, never by a substring of the other arguments."""
@@ -745,7 +754,7 @@ def machine_plan(cfg, table=None):
         p = table.get(p, {}).get("ppid", 1)
     spared = [os.path.realpath(x) for x in [bosskit.KIT] + [b.get("worktree") for b in bosskit.registry().values()
                                                             if isinstance(b, dict)] if x]
-    claude = [pid for pid, r in table.items() if os.path.basename((r["args"].split() or [""])[0]) == "claude"]
+    claude = [pid for pid, r in table.items() if claude_session(r["args"])]
     # one lsof for every process of this user: a cwd ties a process to a worktree as well as its command line does
     # (ancestors included: the claude session running this sweep is one, and its worktree counts as having a session)
     all_cwd = {pid: os.path.realpath(c) for pid, c in cwds(sorted(p for p in table if p > 1)).items()} if roots else {}
@@ -760,8 +769,10 @@ def machine_plan(cfg, table=None):
                      "snap": {"start": r.get("start", 0), "args": r["args"]}})
     # a path starts at the start of a token (never inside a longer path) and ends at whitespace, a quote or shell
     # syntax (agent shells run `cd <worktree>; ...`)
-    rx = re.compile(r"(?<![^\s\"'=:;&|()<>`])(?:" + "|".join(re.escape(x) for x in roots) + r")/[^\s\"';&|()<>`\\]+")
-    named = {pid: rx.findall(r["args"]) for pid, r in table.items() if roots and pid not in cwd_of}
+    # Every absolute path is resolved first, so an alias anywhere (a symlink into a boss's checkout) is judged as its target.
+    rx = re.compile(r"(?<![^\s\"'=:;&|()<>`])/[^\s\"';&|()<>`\\]+")
+    resolved = {pid: [os.path.realpath(t) for t in rx.findall(r["args"])] for pid, r in table.items() if roots and pid not in cwd_of}
+    named = {pid: [t for t in ts if worktree_of(t, roots)] for pid, ts in resolved.items()}
     # idle dev tools are candidates even when they name no path: `yarn dev` run inside a worktree shows only in its cwd
     devs = {pid for pid, r in table.items() if roots and pid not in cwd_of and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU
             and dev_tool(r["args"])}
@@ -791,11 +802,11 @@ def machine_plan(cfg, table=None):
                 unsure.append(f"pid {pid} {mb}MB names a worktree path but its cwd cannot be read: left alone")
             continue
         # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
-        paths = [os.path.realpath(t) for t in named.get(pid, [])]
+        paths = list(named.get(pid, []))
         cwd = os.path.realpath(cand_cwd.get(pid, "/"))
         prog = program(r["args"], strict=True)[0]  # resolved too: an alias outside the roots may point into a checkout
         prog = os.path.realpath(prog) if os.path.isabs(prog) else "/"
-        if any(under(t, s) for t in paths + [cwd, prog] for s in spared):
+        if any(under(t, s) for t in resolved.get(pid, []) + [cwd, prog] for s in spared):
             continue
         paths += [t for t in (cwd, prog) if t not in paths and worktree_of(t, roots)]
         if not paths:  # a dev tool whose cwd is under no root: not ours
@@ -847,8 +858,11 @@ def machine(cfg, apply):
         elif a["kind"] == "rm-test-db":
             vols = (sh(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}',
                         a["target"]]) or "").split()
+            # only the container's own compose volumes (<project>_<name>): a shared or external volume it mounts stays
+            proj = (sh(["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', a["target"]]) or "").strip()
+            vols = [v for v in vols if proj and v.startswith(proj + "_")]
             a["done"] = sh(["docker", "rm", "-f", a["target"]]) is not None
-            a["volumes"] = [v for v in vols if sh(["docker", "volume", "rm", v]) is not None]
+            a["volumes"] = [v for v in vols if a["done"] and sh(["docker", "volume", "rm", v]) is not None]
         else:
             a["done"] = bool(kill([a["target"]], {a["target"]: a["snap"]}))
     return plan_
