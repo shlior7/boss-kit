@@ -389,6 +389,46 @@ class Machine(unittest.TestCase):
         self.assertNotIn(shell.pid, self.kinds(res))  # a terminal in a deleted folder is left to its user
         self.assertTrue(any(str(shell.pid) in u for u in res["not_sure"]), res["not_sure"])
 
+    # ---- round 7: codex review ----
+
+    def db_kept(self, slug):
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": f"{slug}-test-db-ab12-postgres-1\n"})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            return not any(a["kind"] == "rm-test-db" for a in self.sweep()["actions"])
+
+    def test_a_symlinked_worktree_keeps_its_test_db(self):
+        outside = os.path.join(self.tmp, "checkout")
+        os.makedirs(outside)
+        open(os.path.join(outside, ".git"), "w").write("gitdir: /nowhere\n")
+        os.symlink(outside, os.path.join(self.root, "feature"))
+        self.assertTrue(self.db_kept("feature"))
+
+    def test_an_entry_that_cannot_be_inspected_keeps_test_dbs(self):
+        feat = os.path.join(self.root, "feat")
+        os.chmod(feat, 0o444)  # listable, but its entries cannot be stat'ed
+        self.addCleanup(os.chmod, feat, 0o755)
+        self.assertTrue(self.db_kept("kept"))
+
+    def test_a_program_alias_outside_the_roots_into_a_boss_worktree_is_protected(self):
+        self.config(enabled=True)
+        boss = os.path.join(self.tmp, "boss-wt")
+        os.makedirs(boss)
+        json.dump({"b0551d00": {"worktree": boss}}, open(os.path.join(self.home, "bosses.json"), "w"))
+        alias = os.path.join(self.tmp, "alias")
+        os.symlink(boss, alias)
+        wt = os.path.join(self.root, "gone-alias")
+        os.makedirs(wt)
+        p = self.plant(script=os.path.join(alias, "server.py"), cwd=wt)
+        time.sleep(0.5)
+        shutil.rmtree(wt)
+        self.assertNotIn(p.pid, self.kinds(self.sweep()))
+
+    def test_an_interpreter_option_value_is_not_a_dev_tool(self):
+        for args in ("node --require playwright server.js", "node -r next dev.js", "python -m vitest --watch"):
+            self.assertFalse(J.dev_tool(args), args)
+        self.assertTrue(J.dev_tool("node --max-old-space-size=4096 /x/node_modules/next/dist/bin/next dev"))
+
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)
         dev = self.plant("dev", os.path.join(self.live, "app"), script="next", aged=True)

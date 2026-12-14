@@ -44,6 +44,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -682,12 +683,21 @@ def live_slugs(roots, depth=6):
             return None
         for n in names:
             p = os.path.join(d, n)
-            if os.path.isdir(p) and not os.path.islink(p):
-                out.add(n)
-                if not os.path.exists(os.path.join(p, ".git")):
-                    if level + 1 >= depth:
-                        return None
-                    todo.append((p, level + 1))
+            try:  # stat, not isdir: a permission or I/O error must not read as "not a folder"
+                if not stat.S_ISDIR(os.stat(p).st_mode):
+                    continue
+            except FileNotFoundError:  # a dangling symlink: nothing there
+                continue
+            except OSError:
+                return None
+            out.add(n)  # a symlink to a checkout counts by its own name, and is not walked into
+            git = present(os.path.join(p, ".git"))
+            if git is None:
+                return None
+            if not git and not os.path.islink(p):
+                if level + 1 >= depth:
+                    return None
+                todo.append((p, level + 1))
     return out
 
 
@@ -715,7 +725,7 @@ def program(args, strict=False):
 def dev_tool(args):
     """Whether a command line runs a dev tool, judged by the program (argv[0], or an interpreter's script, without its
     extension) and its subcommand, never by a substring of the other arguments."""
-    path, rest, app = program(args)
+    path, rest, app = program(args, strict=True)  # `node --require playwright server.js` runs server.js
     name = os.path.basename(path) if app else os.path.splitext(os.path.basename(path))[0]
     if ("chrom" in name.lower() if app else os.path.basename(path) in ("chrome", "chromium")) and \
             any(a == "--headless" or a.startswith("--headless=") for a in rest):  # a full Chrome or Chromium run headless
@@ -783,9 +793,11 @@ def machine_plan(cfg, table=None):
         # resolved, so a symlink alias into a protected or session worktree is judged as what it points to
         paths = [os.path.realpath(t) for t in named.get(pid, [])]
         cwd = os.path.realpath(cand_cwd.get(pid, "/"))
-        if any(under(t, s) for t in paths + [cwd] for s in spared):
+        prog = program(r["args"], strict=True)[0]  # resolved too: an alias outside the roots may point into a checkout
+        prog = os.path.realpath(prog) if os.path.isabs(prog) else "/"
+        if any(under(t, s) for t in paths + [cwd, prog] for s in spared):
             continue
-        paths += [cwd] if worktree_of(cwd, roots) else []
+        paths += [t for t in (cwd, prog) if t not in paths and worktree_of(t, roots)]
         if not paths:  # a dev tool whose cwd is under no root: not ours
             continue
         hits = [worktree_of(t, roots) for t in paths]
@@ -793,7 +805,7 @@ def machine_plan(cfg, table=None):
         if None in hits or any(h[2] is None or split(h) for h in hits):  # outside the roots after resolving, or unclear
             unsure.append(f"pid {pid} {mb}MB points into {', '.join(paths)}, not a worktree it can tie: left alone")
         elif not live and not any((h or (0, 0, True))[2] is False for h in
-                                  (worktree_of(os.path.realpath(program(r["args"], strict=True)[0] or "/"), roots),
+                                  (worktree_of(prog, roots),
                                    worktree_of(cwd, roots))):
             # it only mentions a deleted worktree (an editor on one of its files): its program and cwd are elsewhere
             unsure.append(f"pid {pid} {mb}MB only mentions {', '.join(paths)}; its program and cwd are elsewhere: left alone")
