@@ -175,7 +175,7 @@ class Machine(unittest.TestCase):
 
     def test_test_db_containers_only_with_a_pattern(self):
         # live: <root>/live has .git; kept: the two-level <root>/feat/kept, alive by the same rule as worktree_of()
-        names = "acme-app-test-db-0a1b-postgres-1\nlive-test-db-ff00-redis-1\nkept-test-db-ab12-postgres-1\nsomething-else\n"
+        names = "c1 acme-app-test-db-0a1b-postgres-1\nc2 live-test-db-ff00-redis-1\nc3 kept-test-db-ab12-postgres-1\nc4 something-else\n"
         stubs = fake_cli(self.tmp, "docker", {"ps -a": names})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True)
@@ -284,7 +284,7 @@ class Machine(unittest.TestCase):
         self.assertNotIn(p.pid, self.kinds(res))
 
     def test_test_db_needs_the_named_slug_group_and_every_root(self):
-        stubs = fake_cli(self.tmp, "docker", {"ps -a": "acme-app-test-db-0a1b-postgres-1\n"})
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "c0ffee01 acme-app-test-db-0a1b-postgres-1\n"})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True, test_db_pattern=r"^(.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
             res = self.sweep()
@@ -337,7 +337,7 @@ class Machine(unittest.TestCase):
         nested = os.path.join(self.root, "feat", "team", "foo")
         os.makedirs(nested)
         open(os.path.join(nested, ".git"), "w").write("gitdir: /nowhere\n")
-        stubs = fake_cli(self.tmp, "docker", {"ps -a": "foo-test-db-ab12-postgres-1\n"})
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "c0ffee02 foo-test-db-ab12-postgres-1\n"})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
             res = self.sweep()
@@ -358,7 +358,7 @@ class Machine(unittest.TestCase):
         deep = os.path.join(self.root, "feat", "team", "component", "topic", "foo")
         os.makedirs(deep)
         open(os.path.join(deep, ".git"), "w").write("gitdir: /nowhere\n")
-        stubs = fake_cli(self.tmp, "docker", {"ps -a": "foo-test-db-ab12-postgres-1\n"})
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "c0ffee02 foo-test-db-ab12-postgres-1\n"})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
             res = self.sweep()
@@ -392,7 +392,7 @@ class Machine(unittest.TestCase):
     # ---- round 7: codex review ----
 
     def db_kept(self, slug):
-        stubs = fake_cli(self.tmp, "docker", {"ps -a": f"{slug}-test-db-ab12-postgres-1\n"})
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": f"c0ffee03 {slug}-test-db-ab12-postgres-1\n"})
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
             return not any(a["kind"] == "rm-test-db" for a in self.sweep()["actions"])
@@ -465,18 +465,56 @@ class Machine(unittest.TestCase):
         self.assertIsNone(p.poll())
 
     def test_only_the_containers_own_compose_volumes_are_removed(self):
-        stubs = fake_cli(self.tmp, "docker", {"ps -a": "acme-app-test-db-0a1b-postgres-1\n",
-                                              "inspect -f {{range": "acme-app-test-db-0a1b_pgdata shared-cache\n",
-                                              "inspect -f {{index": "acme-app-test-db-0a1b\n"})
+        own = '{"com.docker.compose.project":"acme-app-test-db-0a1b"}'
+        stubs = fake_cli(self.tmp, "docker", {
+            "ps -a": "c0ffee01 acme-app-test-db-0a1b-postgres-1\n",
+            "inspect -f {{range": "acme-app-test-db-0a1b_pgdata acme-app-test-db-0a1b_backup shared-cache\n",
+            "inspect -f {{index": "acme-app-test-db-0a1b\n",
+            "volume inspect -f {{json .Labels}} acme-app-test-db-0a1b_pgdata": own})  # _backup: same prefix, no label
         with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
             self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
             res = self.sweep("--apply")
         a = next(a for a in res["actions"] if a["kind"] == "rm-test-db")
         self.assertEqual(a["volumes"], ["acme-app-test-db-0a1b_pgdata"])
         calls = open(os.path.join(self.tmp, "calls")).read()
+        self.assertIn("docker rm -f c0ffee01", calls)  # by its id, never its name
         self.assertIn("volume rm acme-app-test-db-0a1b_pgdata", calls)
-        self.assertNotIn("shared-cache", calls.split("inspect")[-1].replace("{{range", ""))
+        self.assertNotIn("volume rm acme-app-test-db-0a1b_backup", calls)
         self.assertNotIn("volume rm shared-cache", calls)
+
+    def test_a_container_recreated_under_the_same_name_is_spared(self):
+        db = r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$"
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": "c0ffee01 acme-app-test-db-0a1b-postgres-1\n"})
+        real = J.machine_plan
+
+        def then_recreated(cfg, table=None):
+            out = real(cfg, table)
+            fake_cli(self.tmp, "docker", {"ps -a": "deadbeef acme-app-test-db-0a1b-postgres-1\n"})
+            return out
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}), \
+                mock.patch.object(J, "machine_plan", then_recreated):
+            self.config(enabled=True, test_db_pattern=db)
+            res = self.sweep("--apply")
+        a = next(a for a in res["actions"] if a["kind"] == "rm-test-db")
+        self.assertFalse(a["done"])
+        self.assertNotIn(" rm ", open(os.path.join(self.tmp, "calls")).read())
+
+    def test_a_path_cut_at_a_space_between_two_live_worktrees_is_not_sure(self):
+        self.config(enabled=True)
+        for name in ("feature", "feature one"):
+            os.makedirs(os.path.join(self.root, name, "app"))
+            open(os.path.join(self.root, name, ".git"), "w").write("gitdir: /nowhere\n")
+        self.claude(os.path.join(self.root, "feature one", "app"))
+        dev = self.plant("dev", os.path.join(self.root, "feature one", "app"), script="next", aged=True)
+        res = self.sweep()
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertTrue(any(str(dev.pid) in u for u in res["not_sure"]), res["not_sure"])
+
+    def test_an_app_bundle_counts_only_as_the_program_itself(self):
+        app = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless"
+        for args in (f"open -W {app}", f"/usr/bin/open -W {app}", f"/usr/bin/env FOO=1 {app}"):
+            self.assertFalse(J.dev_tool(args), args)
+        self.assertTrue(J.dev_tool(app))
 
     def test_each_action_is_rechecked_right_before_it(self):
         self.config(enabled=True)

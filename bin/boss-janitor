@@ -712,7 +712,9 @@ def program(args, strict=False):
     bundle when it is a macOS app's own program (Google Chrome.app/.../MacOS/Google Chrome), whose name may hold spaces.
     strict: an interpreter option without `=` before the script may take the next token as its value (node --require x
     y.js), so the script is not known: path ''."""
-    app = re.match(r".*?/([^/]+)\.app/Contents/MacOS/(\1)(?=\s|$)", args)
+    app = re.match(r"(/.*?/([^/]+)\.app/Contents/MacOS/\2)(?=\s|$)", args)
+    if app and (" /" in app.group(1) or " -" in app.group(1) or "=" in app.group(1)):
+        app = None  # the bundle is an argument (`/usr/bin/open -W .../Google Chrome`), not the program
     argv = [args[:app.end()]] + args[app.end():].split() if app else args.split()
     if not argv:
         return "", [], False
@@ -780,12 +782,14 @@ def machine_plan(cfg, table=None):
 
     def split(h):  # a name cut at a space or shell syntax (`feature one`, `feature(foo)`): a longer sibling makes it unclear
         parent, base = os.path.dirname(h[1]), os.path.basename(h[1])
-        if h[2] is not False or not os.path.isdir(parent):
+        if h[2] is None or not os.path.isdir(parent):
             return False
         try:
-            return any(e != base and e.startswith(base) for e in os.listdir(parent))
+            longer = [e[len(base)] for e in os.listdir(parent) if e != base and e.startswith(base)]
         except OSError:  # cannot list it: cannot rule a cut name out
             return True
+        # deleted: any longer sibling may be the real name; alive: only one continuing where a path token stops
+        return bool(longer) if h[2] is False else any(c.isspace() or c in "\"';&|()<>`\\" for c in longer)
     for pid, r in sorted(table.items()) if roots else ():
         if pid <= 1 or pid in mine:
             continue
@@ -838,14 +842,25 @@ def machine_plan(cfg, table=None):
         alive_names, rx = live_slugs(roots), re.compile(pattern)
         if alive_names is None:
             unsure.append("docker step skipped: a folder under the worktree roots cannot be read")
-        for name in (sh(["docker", "ps", "-a", "--format", "{{.Names}}"]) or "").splitlines() if alive_names is not None else ():
-            m = rx.match(name)
+        for line in (sh(["docker", "ps", "-a", "--format", "{{.ID}} {{.Names}}"]) or "").splitlines() if alive_names is not None else ():
+            cid, _, name = line.partition(" ")
+            m = rx.match(name) if cid and name else None
             slug = m.groupdict().get("slug") if m else None  # only the named group: never a guess from another group
             if m and not slug:
                 unsure.append(f"docker {name}: matches the pattern but has no `slug` group value: left alone")
             elif slug and slug not in alive_names:
-                acts.append({"kind": "rm-test-db", "target": name, "mb": 0, "why": f"test DB of '{slug}', which has no live worktree"})
+                acts.append({"kind": "rm-test-db", "target": name, "id": cid, "mb": 0,
+                             "why": f"test DB of '{slug}', which has no live worktree"})
     return {"roots": roots, "actions": acts, "not_sure": unsure}
+
+
+def volume_project(name):
+    """A docker volume's compose project label, or '' (none, or docker cannot say)."""
+    try:
+        return (json.loads(sh(["docker", "volume", "inspect", "-f", "{{json .Labels}}", name]) or "null") or {}).get(
+            "com.docker.compose.project", "")
+    except (ValueError, AttributeError):
+        return ""
 
 
 def machine(cfg, apply):
@@ -853,15 +868,17 @@ def machine(cfg, apply):
     plan_ = machine_plan(cfg)
     for a in plan_["actions"] if apply else ():
         # re-planned on fresh ps, lsof and docker state right before each action; kill() also checks the pid's identity
-        if not any((f["kind"], f["target"]) == (a["kind"], a["target"]) for f in machine_plan(cfg)["actions"]):
+        # (a container by its id too: one recreated under the same name since the plan is another container)
+        if not any((f["kind"], f["target"], f.get("id")) == (a["kind"], a["target"], a.get("id"))
+                   for f in machine_plan(cfg)["actions"]):
             a["done"], a["skipped"] = False, "changed since the plan (no longer eligible)"
         elif a["kind"] == "rm-test-db":
             vols = (sh(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}',
-                        a["target"]]) or "").split()
-            # only the container's own compose volumes (<project>_<name>): a shared or external volume it mounts stays
-            proj = (sh(["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', a["target"]]) or "").strip()
-            vols = [v for v in vols if proj and v.startswith(proj + "_")]
-            a["done"] = sh(["docker", "rm", "-f", a["target"]]) is not None
+                        a["id"]]) or "").split()
+            # only the container's own compose volumes: named <project>_<name> AND labelled with its compose project
+            proj = (sh(["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', a["id"]]) or "").strip()
+            vols = [v for v in vols if proj and v.startswith(proj + "_") and volume_project(v) == proj]
+            a["done"] = sh(["docker", "rm", "-f", a["id"]]) is not None
             a["volumes"] = [v for v in vols if a["done"] and sh(["docker", "volume", "rm", v]) is not None]
         else:
             a["done"] = bool(kill([a["target"]], {a["target"]: a["snap"]}))
