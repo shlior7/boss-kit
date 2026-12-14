@@ -170,15 +170,15 @@ class QuestionData(Home):
         self.assertFalse(any(q.get("key") == "merge_policy" for q in f["questions"]))
 
     def test_the_form_is_short_and_has_no_model_question(self):
-        """23 questions in 6 calls before; now at most 7 in 2 calls (3 in the second), the expectations asked in chat."""
+        """23 questions in 6 calls before; now at most 8 in 2 calls (4 in the second), the expectations asked in chat."""
         q = bosskit.onboard_questions(bosskit.DEFAULTS, self.DET, self.wt)
         self.assertLessEqual(len(q["calls"]), 2)
         self.assertTrue(all(1 <= len(c) <= 4 for c in q["calls"]))
         flat = [x for c in q["calls"] for x in c]
-        self.assertLessEqual(len(flat), 7)
+        self.assertLessEqual(len(flat), 8)
         self.assertTrue(all(2 <= len(x["options"]) <= 4 for x in flat))
         self.assertEqual([[x["id"] for x in c] for c in q["calls"]],
-                         [["comments", "pages", "cleanup", "report"], ["domain", "proof", "wake"]])
+                         [["comments", "pages", "cleanup", "report"], ["domain", "proof", "wake", "machine_sweep"]])
         for x in flat:
             self.assertNotRegex(x["id"] + x["question"] + x["header"], r"(?i)model|effort")
         self.assertNotIn("expectations", [x["id"] for x in flat])
@@ -205,10 +205,10 @@ class QuestionData(Home):
         cfg = bosskit.merged(layers)
         q = bosskit.onboard_questions(cfg, {**self.DET, "marker": ""}, self.wt, layers)
         self.assertEqual(q["skipped"], {"pages": "org", "cleanup": "project", "domain": "CLAUDE.local.md"})  # report: verbosity is not set
-        self.assertEqual([[x["id"] for x in c] for c in q["calls"]], [["comments", "report", "proof", "wake"]])
+        self.assertEqual([[x["id"] for x in c] for c in q["calls"]], [["comments", "report", "proof", "wake"], ["machine_sweep"]])
         everything = bosskit.onboard_questions(cfg, {**self.DET, "marker": ""}, self.wt, layers, ask_all=True)
         self.assertEqual(everything["skipped"], {})
-        self.assertEqual(len([x for c in everything["calls"] for x in c]), 7)
+        self.assertEqual(len([x for c in everything["calls"] for x in c]), 8)
         self.assertFalse(bosskit.onboard_questions(cfg, {**self.DET, "project": "widgets"}, self.wt)["expectations"]["ask"])
 
 
@@ -391,7 +391,7 @@ class CurrentMeansKeep(Home):
             cur = [o["label"] for o in x["options"] if o["label"].endswith("(current)")]
             self.assertEqual(len(cur), 1, qid)  # every single-select question shows what is set now
             answers[qid] = cur[0]
-        self.assertEqual(sorted(answers), ["cleanup", "domain", "pages", "proof", "report", "wake"])
+        self.assertEqual(sorted(answers), ["cleanup", "domain", "machine_sweep", "pages", "proof", "report", "wake"])
         out = bosskit.onboard_apply(answers, apply=True, cwd=self.wt)
         self.assertNotIn("config.json", out)
         self.assertEqual(self.snapshot(), before)

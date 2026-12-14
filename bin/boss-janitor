@@ -4,6 +4,8 @@
   boss-janitor status                            memory numbers, and what a sweep would do now
   boss-janitor sweep [--apply] [--reason TEXT]   a dry run unless --apply AND config `janitor` is "apply"
   boss-janitor ledger [--apply] [--project P]    compact the project's ledger.md only (same dry-run gate)
+  boss-janitor machine [--apply] [--json]        the machine sweep: a dry run unless --apply AND config
+                                                 machine_sweep.enabled is true (off by default)
 
 What a sweep does, each rule keeping anything it is not sure of:
   orphans    processes of yours with ppid 1, <1% CPU (theirs and their children's), at least 30 min old, whose cwd is in
@@ -22,6 +24,15 @@ What a sweep does, each rule keeping anything it is not sure of:
              Reminders stay. Exact duplicate rows and bullets collapse; a cell or bullet over 500 chars is cut, its full
              line archived. Writes <ledger>.bak-<time> first, then a temp file and os.replace, and aborts if the
              ledger changed meanwhile.
+
+  machine    machine-wide, every project, under the worktree roots (config machine_sweep.worktree_roots, else the host's):
+             a process whose command points into a deleted worktree (stop-orphan); a claude session whose cwd is in one
+             (stop-session); next dev, next-server, tsx watch, vitest --watch, playwright, headless chrome or yarn dev
+             3+ h old under 1% CPU in a live worktree no claude session works in (stop-idle; with a session it is only
+             listed); with machine_sweep.test_db_pattern set (a regex, group `slug` = the worktree folder name), docker
+             containers of a worktree that is gone and their named volumes (rm-test-db). Anything it cannot tie to a
+             deleted worktree is printed under NOT SURE and left alone. Never pid 1, itself or its ancestors, the kit or a
+             registered boss worktree; never a file. Stops by exact pid: SIGTERM, a short wait, then SIGKILL.
 
 Each action is one line in <data home>/<project>/janitor.log (pid or path, owner, age, reason); a sweep that changed
 something adds one line to the project's ledger. A file `janitor.off` in the data home turns sweeps off.
@@ -85,13 +96,13 @@ def etime_s(t):
 
 
 def procs():
-    """{pid: {pid, ppid, cpu, age, start, args}} of this user's processes; start = when it started (epoch s)."""
+    """{pid: {pid, ppid, cpu, rss (KB), age, start, args}} of this user's processes; start = when it started (epoch s)."""
     out, now = {}, time.time()
-    for line in (sh(["ps", "-xo", "pid=,ppid=,pcpu=,etime=,args="]) or "").splitlines():
-        f = line.split(None, 4)
-        if len(f) == 5:
-            out[int(f[0])] = {"pid": int(f[0]), "ppid": int(f[1]), "cpu": float(f[2]), "age": etime_s(f[3]),
-                              "start": now - etime_s(f[3]), "args": f[4]}
+    for line in (sh(["ps", "-xo", "pid=,ppid=,pcpu=,rss=,etime=,args="]) or "").splitlines():
+        f = line.split(None, 5)
+        if len(f) == 6:
+            out[int(f[0])] = {"pid": int(f[0]), "ppid": int(f[1]), "cpu": float(f[2]), "rss": int(f[3]), "age": etime_s(f[4]),
+                              "start": now - etime_s(f[4]), "args": f[5]}
     return out
 
 
@@ -103,8 +114,14 @@ def same(pid, snap):
 
 def cwds(pids):
     """{pid: cwd} from lsof; a pid lsof cannot read is missing (its cwd is unknown)."""
-    out, pid = {}, None
-    for line in (sh(["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)), "-Fpn"]) or "").splitlines() if pids else ():
+    out, pid, raw = {}, None, ""
+    if pids:  # lsof exits 1 when any one pid has exited since ps: the others' lines still count
+        try:
+            raw = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)), "-Fpn"], capture_output=True,
+                                 text=True, timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for line in raw.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
         elif line.startswith("n") and pid:
@@ -601,6 +618,129 @@ def ledger(pdir, cfg, apply, today=None):
     return summary + f" (backup {os.path.basename(bak)})", items
 
 
+# ---- machine: opt-in, machine-wide, only what provably belongs to nothing alive ----------------
+
+IDLE_S = 3 * 3600
+DEV_KINDS = re.compile(r"next dev|next-server|tsx watch|vitest.*--watch|playwright|chrome-headless|headless_shell|yarn dev")
+OPT_IN = "bosskit.py config set --level user machine_sweep.enabled=true --apply"
+
+
+def machine_roots(cfg):
+    """The resolved, existing worktree roots: config machine_sweep.worktree_roots, else the host's."""
+    found = (cfg.get("machine_sweep") or {}).get("worktree_roots") or []
+    if not found:
+        try:
+            found = bosshost.get(cfg).worktree_roots()
+        except (SystemExit, Exception):
+            found = []
+    return sorted({os.path.realpath(os.path.expanduser(r)) for r in found if os.path.isdir(os.path.expanduser(r))})
+
+
+def worktree_of(path, roots):
+    """(root, worktree, alive) for a path below a root, else None. alive: True, False (deleted), None (cannot tell).
+    A worktree is <root>/<a> with a .git, or <root>/<a>/<b> (a branch prefix folder such as feat/)."""
+    root = next((r for r in roots if path.startswith(r + "/")), None)
+    if not root:
+        return None
+    rel = path[len(root) + 1:].split("/")
+    a = os.path.join(root, rel[0])
+    if os.path.exists(os.path.join(a, ".git")) or not os.path.isdir(a):
+        return root, a, os.path.isdir(a)
+    if len(rel) > 1 and rel[1]:
+        b = os.path.join(a, rel[1])
+        return root, b, os.path.isdir(b)
+    return root, a, None
+
+
+def live_slugs(roots):
+    """The folder names of every live worktree under the roots (what a test-DB container name carries)."""
+    out = set()
+    for root in roots:
+        for a in os.listdir(root):
+            d = os.path.join(root, a)
+            if os.path.exists(os.path.join(d, ".git")):
+                out.add(a)
+            elif os.path.isdir(d):
+                out |= {b for b in os.listdir(d) if os.path.exists(os.path.join(d, b, ".git"))}
+    return out
+
+
+def machine_plan(cfg, table=None):
+    """{roots, actions: [{kind, target, mb, why, snap?}], not_sure: [line]}; reads only (ps, one lsof, docker ps)."""
+    roots, table = machine_roots(cfg), table or procs()
+    mine, p = set(), os.getpid()
+    while p > 1 and p not in mine:  # this process and its ancestors: never signalled
+        mine.add(p)
+        p = table.get(p, {}).get("ppid", 1)
+    spared = [os.path.realpath(x) for x in [bosskit.KIT] + [b.get("worktree") for b in bosskit.registry().values()
+                                                            if isinstance(b, dict)] if x]
+    claude = [pid for pid, r in table.items() if os.path.basename((r["args"].split() or [""])[0]) == "claude"]
+    cwd_of = {pid: os.path.realpath(c) for pid, c in cwds(claude).items()} if roots and claude else {}
+    sessions = {hit[1] for hit in (worktree_of(c, roots) for c in cwd_of.values()) if hit and hit[2]}
+    acts, unsure = [], []
+
+    def act(kind, r, why):
+        acts.append({"kind": kind, "target": r["pid"], "mb": r.get("rss", 0) // 1024, "why": why,
+                     "snap": {"start": r.get("start", 0), "args": r["args"]}})
+    for pid, r in sorted(table.items()) if roots else ():
+        if pid <= 1 or pid in mine:
+            continue
+        if pid in cwd_of:
+            hit = worktree_of(cwd_of[pid], roots)
+            if hit and hit[2] is False and not any(under(cwd_of[pid], s) for s in spared):
+                act("stop-session", r, f"claude session in deleted worktree {os.path.relpath(hit[1], hit[0])}")
+            continue
+        m = re.search("|".join(re.escape(x) + r"/[^\s\"']+" for x in roots), r["args"])
+        if not m or any(under(m.group(0), s) for s in spared):
+            continue
+        root, wt, alive = worktree_of(m.group(0), roots)
+        name, age = os.path.relpath(wt, root), age_txt(r["age"])
+        if alive is False:
+            act("stop-orphan", r, f"points into deleted worktree {name} (age {age})")
+        elif alive is None:
+            unsure.append(f"pid {pid} {r.get('rss', 0) // 1024}MB points into {m.group(0)}, not a worktree it can tie: left alone")
+        elif DEV_KINDS.search(r["args"]) and r["age"] >= IDLE_S and r["cpu"] < MAX_CPU:
+            if wt in sessions:
+                unsure.append(f"pid {pid} {r.get('rss', 0) // 1024}MB idle dev tool (age {age}) in {name}, "
+                              "where a claude session works: left alone")
+            else:
+                act("stop-idle", r, f"idle dev tool (age {age}, {r['cpu']}% CPU), no claude session in {name}")
+    pattern = (cfg.get("machine_sweep") or {}).get("test_db_pattern")
+    if pattern and roots:
+        alive_names, rx = live_slugs(roots), re.compile(pattern)
+        for name in (sh(["docker", "ps", "-a", "--format", "{{.Names}}"]) or "").splitlines():
+            m = rx.match(name)
+            slug = m and (m.groupdict().get("slug") or (m.groups() or [""])[0])
+            if m and not slug:
+                unsure.append(f"docker {name}: matches the pattern but names no worktree: left alone")
+            elif slug and slug not in alive_names:
+                acts.append({"kind": "rm-test-db", "target": name, "mb": 0, "why": f"test DB of '{slug}', which has no live worktree"})
+    return {"roots": roots, "actions": acts, "not_sure": unsure}
+
+
+def machine(cfg, apply):
+    """Run (or, without apply, describe) the machine sweep: the plan, each action marked done when applied."""
+    plan_ = machine_plan(cfg)
+    for a in plan_["actions"] if apply else ():
+        if a["kind"] == "rm-test-db":
+            vols = (sh(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}',
+                        a["target"]]) or "").split()
+            a["done"] = sh(["docker", "rm", "-f", a["target"]]) is not None
+            a["volumes"] = [v for v in vols if sh(["docker", "volume", "rm", v]) is not None]
+        else:
+            a["done"] = bool(kill([a["target"]], {a["target"]: a["snap"]}))
+    return plan_
+
+
+def machine_text(res, apply):
+    acts = res["actions"]
+    out = [f"{'APPLY' if apply else 'DRY RUN'}: {len(acts)} action(s), about {sum(a['mb'] for a in acts)} MB resident"
+           + ("" if res["roots"] else " (no worktree roots: set machine_sweep.worktree_roots)")]
+    out += [f"  {a['kind']:<12} {str(a['target']):<40} {a['mb']:>5}MB  {a['why']}"
+            + ("" if not apply else "" if a.get("done") else "  (exited or changed: skipped)") for a in acts]
+    return out + (["NOT SURE (left alone):"] + ["  " + u for u in res["not_sure"]] if res["not_sure"] else [])
+
+
 # ---- the sweep -------------------------------------------------------------------------------
 
 def plan(ctx):
@@ -674,10 +814,28 @@ def sweep(ctx, apply, reason="", p=None, record=True):
 
 
 def main(argv):
-    if not argv or argv[0] not in ("status", "sweep", "ledger"):
+    if not argv or argv[0] not in ("status", "sweep", "ledger", "machine"):
         print(__doc__)
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2
     off = os.path.exists(os.path.join(bosskit.home(), "janitor.off"))
+    if argv[0] == "machine":  # machine-wide: runs outside a project too, on the user layer
+        try:
+            cfg = bosskit.load(make=False, resolve_host=False).cfg
+        except (SystemExit, OSError, ValueError):
+            cfg = bosskit.merged(bosskit.base_layers(bosskit.home()))
+        apply = "--apply" in argv
+        if apply and (cfg.get("machine_sweep") or {}).get("enabled") is not True:
+            print("boss-janitor: the machine sweep is off, nothing stopped. Turn it on with:\n  " + OPT_IN)
+            return 1
+        if apply and off:
+            print("off")
+            return 0
+        res = machine(cfg, apply)
+        for a in res["actions"]:
+            a.pop("snap", None)
+        print(json.dumps({"mode": "apply" if apply else "dry-run", **res}, indent=1) if "--json" in argv
+              else "\n".join(machine_text(res, apply)))
+        return 0
     project = argv[argv.index("--project") + 1] if "--project" in argv[:-1] else None
     ctx = bosskit.load(name=project, make=False, resolve_host=False)
     if argv[0] == "status":

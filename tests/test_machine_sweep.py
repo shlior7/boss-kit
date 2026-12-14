@@ -1,0 +1,188 @@
+"""bin/boss-janitor machine: the opt-in machine sweep. Each test plants its own processes (a sleeping python or a `claude`
+symlink to sleep) under temp worktree roots, so the sweep can only ever match and signal what the test started.
+Run: python3 -m unittest discover -s tests"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+sys.path.insert(0, BIN)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bosskit  # noqa: E402
+from kit_testing import fake_cli  # noqa: E402
+from test_kit import load_script  # noqa: E402
+
+J = load_script("boss-janitor")
+SLEEP = "import time; time.sleep(600)"
+
+
+class Machine(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "boss")
+        os.makedirs(os.path.join(self.home, "widgets"))
+        json.dump({"repo": "acme/widgets"}, open(os.path.join(self.home, "widgets", "config.json"), "w"))
+        self.root = os.path.join(self.tmp, "worktrees", "acme-app")
+        self.live = os.path.join(self.root, "live")
+        os.makedirs(os.path.join(self.live, "app"))
+        open(os.path.join(self.live, ".git"), "w").write("gitdir: /nowhere\n")
+        os.makedirs(os.path.join(self.root, "feat", "kept", "app"))   # two-level layout: feat/kept is alive
+        os.makedirs(os.path.join(self.root, "loose"))                 # a folder with no .git and nothing below: not sure
+        self.env = mock.patch.dict(os.environ, {"BOSS_HOME": self.home, "BOSS_KIT_HOME": os.path.join(self.tmp, "kit"),
+                                                "BOSS_PROJECT": "widgets", "BOSS_SESSION_ID": "b0551d00-0000"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.aged = set()
+        real = J.procs
+        # A planted process is seconds old and still shows its startup CPU; the idle rule wants 3 h under 1%. Only 'age'
+        # and 'cpu' are faked: 'start' stays real, so the pid-reuse check before each signal still sees the true process.
+        self.procs = mock.patch.object(J, "procs", lambda: {p: ({**r, "age": 4 * 3600, "cpu": 0.0} if p in self.aged else r)
+                                                             for p, r in real().items()})
+        self.procs.start()
+        self.addCleanup(self.procs.stop)
+
+    def config(self, **ms):
+        json.dump({"machine_sweep": {"worktree_roots": [self.root], **ms}}, open(os.path.join(self.home, "config.json"), "w"))
+
+    def plant(self, *args, cwd=None, exe=None, aged=False):
+        p = subprocess.Popen([exe, "600"] if exe else [sys.executable, "-c", SLEEP, *args], cwd=cwd or self.tmp,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        if aged:
+            self.aged.add(p.pid)
+        for _ in range(50):  # until ps lists it with its final command line
+            if str(p.pid) in (J.sh(["ps", "-o", "pid=", "-p", str(p.pid)]) or "") and (exe or args[-1] in (J.sh(["ps", "-o", "args=", "-p", str(p.pid)]) or "")):
+                break
+            time.sleep(0.05)
+        return p
+
+    def claude(self, cwd):
+        exe = os.path.join(self.tmp, "bin", "claude")
+        if not os.path.exists(exe):
+            os.makedirs(os.path.dirname(exe), exist_ok=True)
+            os.symlink(shutil.which("sleep"), exe)
+        return self.plant(cwd=cwd, exe=exe)
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = J.main(["machine", *argv])
+        return code, out.getvalue()
+
+    def sweep(self, *argv):
+        code, out = self.run_main("--json", *argv)
+        self.assertEqual(code, 0, out)
+        return json.loads(out)
+
+    @staticmethod
+    def gone(p, wait=8):
+        end = time.time() + wait
+        while time.time() < end and p.poll() is None:
+            time.sleep(0.1)
+        return p.poll() is not None
+
+    def kinds(self, res):
+        return {a["target"]: a["kind"] for a in res["actions"]}
+
+    def test_orphan_in_deleted_worktree_is_listed_then_stopped(self):
+        self.config(enabled=True)
+        p = self.plant(os.path.join(self.root, "gone", "node_modules", ".bin", "next"))
+        dry = self.sweep()
+        self.assertEqual(self.kinds(dry).get(p.pid), "stop-orphan")
+        self.assertIsNone(p.poll())  # a dry run signals nothing
+        res = self.sweep("--apply")
+        self.assertEqual(self.kinds(res).get(p.pid), "stop-orphan")
+        self.assertTrue(self.gone(p))
+
+    def test_dev_tool_in_live_worktree_with_session_is_not_stopped(self):
+        self.config(enabled=True)
+        self.claude(os.path.join(self.live, "app"))
+        dev = self.plant("next", "dev", os.path.join(self.live, "app"), aged=True)
+        res = self.sweep("--apply")
+        self.assertNotIn(dev.pid, self.kinds(res))
+        self.assertTrue(any(str(dev.pid) in u for u in res["not_sure"]), res["not_sure"])
+        time.sleep(0.5)
+        self.assertIsNone(dev.poll())
+
+    def test_idle_dev_tool_with_no_session_is_stopped(self):
+        self.config(enabled=True)
+        dev = self.plant("next", "dev", os.path.join(self.root, "feat", "kept", "app"), aged=True)
+        young = self.plant("vitest", "--watch", os.path.join(self.live, "app"))  # not idle long enough
+        res = self.sweep("--apply")
+        self.assertEqual(self.kinds(res).get(dev.pid), "stop-idle")
+        self.assertNotIn(young.pid, self.kinds(res))
+        self.assertTrue(self.gone(dev))
+        self.assertIsNone(young.poll())
+
+    def test_session_in_deleted_worktree_is_stopped(self):
+        self.config(enabled=True)
+        cwd = os.path.join(self.root, "doomed")
+        os.makedirs(cwd)
+        s = self.claude(cwd)
+        shutil.rmtree(cwd)
+        res = self.sweep("--apply")
+        self.assertEqual(self.kinds(res).get(s.pid), "stop-session")
+        self.assertTrue(self.gone(s))
+
+    def test_not_sure_is_printed_and_left_alone(self):
+        self.config(enabled=True)
+        p = self.plant(os.path.join(self.root, "loose"))
+        code, out = self.run_main("--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("NOT SURE", out)
+        self.assertIn(f"pid {p.pid}", out)
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+
+    def test_apply_refused_when_opt_in_is_off(self):
+        self.config()
+        p = self.plant(os.path.join(self.root, "gone", "server.js"))
+        code, out = self.run_main("--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("machine_sweep.enabled=true", out)
+        time.sleep(0.5)
+        self.assertIsNone(p.poll())
+        self.assertEqual(self.kinds(self.sweep()).get(p.pid), "stop-orphan")  # the dry run still works
+
+    def test_test_db_containers_only_with_a_pattern(self):
+        names = "acme-app-test-db-0a1b-postgres-1\nlive-test-db-ff00-redis-1\nsomething-else\n"
+        stubs = fake_cli(self.tmp, "docker", {"ps -a": names})
+        with mock.patch.dict(os.environ, {"PATH": stubs + os.pathsep + os.environ["PATH"]}):
+            self.config(enabled=True)
+            self.assertFalse(any(a["kind"] == "rm-test-db" for a in self.sweep()["actions"]))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls")))  # no pattern: docker is never run
+            self.config(enabled=True, test_db_pattern=r"^(?P<slug>.+)-test-db-[0-9a-f]+-(postgres|redis)-1$")
+            res = self.sweep()
+        self.assertEqual([a["target"] for a in res["actions"] if a["kind"] == "rm-test-db"], ["acme-app-test-db-0a1b-postgres-1"])
+        self.assertNotIn("docker rm", open(os.path.join(self.tmp, "calls")).read())
+
+
+class Button(unittest.TestCase):
+    def layers(self, on):
+        return [("kit", "", bosskit.DEFAULTS), ("user", "u", {"machine_sweep": {"enabled": on}})]
+
+    def test_cleanup_prompt_gains_the_step_only_when_on(self):
+        off = next(b["prompt"] for b in bosskit.pane_buttons(self.layers(False)) if b["label"] == "Cleanup")
+        on = next(b["prompt"] for b in bosskit.pane_buttons(self.layers(True)) if b["label"] == "Cleanup")
+        self.assertNotIn("boss-janitor machine", off)
+        self.assertIn("boss-janitor machine --apply", on)
+        self.assertTrue(on.startswith(off))
+
+    def test_onboarding_asks_it_default_no(self):
+        q = next(q for q in bosskit.form()["questions"] if q["id"] == "machine_sweep")
+        self.assertEqual(q["key"], "machine_sweep.enabled")
+        self.assertEqual(q["options"][0]["value"], False)
+        self.assertIs(bosskit.DEFAULTS["machine_sweep"]["enabled"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()
