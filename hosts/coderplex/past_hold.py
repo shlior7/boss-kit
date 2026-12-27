@@ -4,6 +4,7 @@ in the input already (the user's draft, or a permission prompt), and prints what
 
 In: {"sid", "pane" ("agent-1:claude"), "line"}. Out: {"typed", "why", "user": [{"at", "text"}]}.
 """
+import collections
 import glob
 import json
 import os
@@ -12,7 +13,8 @@ import subprocess
 import sys
 import time
 
-SYSTEM = ("<", "[coderplex msg", "[Earlier usage-limit", "This session is being continued", "From the boss", "Your claude.ai usage limit")
+# Claude Code's own wrappers, not every "<": the user may start with one too.
+SYSTEM = ("<task-notification", "<system-reminder", "<command-", "<local-command", "<bash-", "[coderplex msg", "[Earlier usage-limit", "This session is being continued", "From the boss", "Your claude.ai usage limit")
 
 
 def in_box(screen):
@@ -26,23 +28,27 @@ def in_box(screen):
 
 def user_words(path, since):
     """The user's own prompts in a Claude transcript from epoch second *since* on, oldest first."""
-    out, seen = [], set()
+    out, queued = [], collections.Counter()
     for line in open(path, errors="replace"):
         try:
             d = json.loads(line)
         except ValueError:
             continue
-        if d.get("type") == "queue-operation" and d.get("operation") == "enqueue":
+        enqueued = d.get("type") == "queue-operation" and d.get("operation") == "enqueue"
+        if enqueued:
             text = d.get("content") or ""
-        elif d.get("type") == "user" and not d.get("isMeta") and not d.get("isCompactSummary") and not d.get("isSidechain"):
+        elif d.get("type") == "user" and not d.get("isMeta") and not d.get("isCompactSummary") and not d.get("isSidechain") and d.get("promptSource") != "system":
             c = (d.get("message") or {}).get("content")
             text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict) and x.get("type") == "text")
         else:
             continue
         text, at = text.strip() if isinstance(text, str) else "", (d.get("timestamp") or "")[:19]
-        if text and not text.startswith(SYSTEM) and text not in seen and at >= time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since)):
-            seen.add(text)
-            out.append({"at": at + "Z", "text": text[:600]})
+        if not enqueued and queued[text]:  # the prompt of a line already read from the queue; saying it again later counts
+            queued[text] -= 1
+            continue
+        queued[text] += enqueued
+        if text and not text.startswith(SYSTEM) and at >= time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since)):
+            out.append({"at": at + "Z", "text": text})
     return out
 
 
@@ -64,13 +70,18 @@ def main(a):
     elif box:
         out["why"] = "something is in its input: the user's draft or a question"
     else:
-        tmux("send-keys", "-t", pane, "-l", a["line"])
+        sent = tmux("send-keys", "-t", pane, "-l", a["line"])
         time.sleep(0.4)
-        tmux("send-keys", "-t", pane, "Enter")
+        enter = tmux("send-keys", "-t", pane, "Enter")
         time.sleep(1.5)
-        left = in_box(tmux("capture-pane", "-p", "-e", "-t", pane).stdout)
-        out["typed"] = not (left or "").startswith("From the boss")
-        out["why"] = "" if out["typed"] else "typed, but still in its input"
+        after = tmux("capture-pane", "-p", "-e", "-t", pane)
+        left = in_box(after.stdout)
+        if sent.returncode or enter.returncode or after.returncode or left is None:
+            out["why"] = f"typing could not be confirmed: {(sent.stderr or enter.stderr or after.stderr).strip()[:120] or 'no input box afterwards'}"
+        elif left.startswith("From the boss"):
+            out["why"] = "typed, but still in its input"
+        else:
+            out["typed"] = True
     return out
 
 

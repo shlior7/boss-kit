@@ -128,14 +128,18 @@ class Host(bosshost.Host):
         r = self._on(sid, "coderplex-ctl", "sessions", "send", sid, "--file", "-", *tab, text=text)
         if r.returncode:
             raise bosshost.Unsupported(f"coderplex: sessions send failed: {(r.stderr or r.stdout).strip()[:200]}")
-        d = _json(self._on(sid, "coderplex-ctl", "sessions", "messages", sid, "--json").stdout, {})
+        say = lambda line: print(f"boss-host: {line}", file=sys.stderr)
+        r = self._on(sid, "coderplex-ctl", "sessions", "messages", sid, "--json")
+        d = _json(r.stdout, None) if not r.returncode else None
+        if not isinstance(d, dict) or not isinstance(d.get("messages"), list):  # queued already: sending again would double it
+            return say(f"NOT READ YET, as far as can be told: the message to {sid} is queued (don't send it again), but its state "
+                       f"could not be read: {(r.stderr or r.stdout).strip()[:150]}")
         name = terminal.split(":")[0] if terminal else "agent-1"
-        held = [m for m in (d.get("messages") or [] if isinstance(d, dict) else []) if m.get("status") == "queued"
+        held = [m for m in d["messages"] if m.get("status") == "queued"
                 and m.get("waitReason") == "paused" and (m.get("to") or {}).get("session", "").startswith(sid[:8])
                 and (m.get("to") or {}).get("paneKey", name).split(":")[0] == name]
         if not held:
             return
-        say = lambda line: print(f"boss-host: {line}", file=sys.stderr)
         got = {"typed": False, "why": "config hosts.coderplex.past_hold is off", "user": []}
         if self.cfg.get("past_hold"):
             files = " ".join((m.get("body") or {}).get("file") or m.get("messageId", "") for m in held)

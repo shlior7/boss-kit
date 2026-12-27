@@ -93,10 +93,39 @@ class Coderplex(unittest.TestCase):
         self.assertIn("/m/m2.md", seen[0]["line"])
         self.assertNotIn("/m/m3.md", seen[0]["line"])
 
-    def test_the_input_box_and_the_users_words(self):
+    def past_hold(self):
         spec = importlib.util.spec_from_file_location("past_hold", os.path.join(os.path.dirname(HERE), "past_hold.py"))
         ph = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ph)
+        return ph
+
+    def test_an_unreadable_message_list_is_not_a_delivery(self):
+        for h in (self.ctl({"sessions messages": "not json"}), self.ctl({}, fails=("sessions messages",))):
+            self.assertIn("NOT READ YET", self.said(h))
+        self.assertEqual(len([c for c in self.logged() if "sessions send" in c]), 2)  # once each: never sent again
+
+    def test_typed_only_when_tmux_confirms_it(self):
+        ph, ok = self.past_hold(), lambda out="", rc=0: mock.Mock(stdout=out, stderr="gone" if rc else "", returncode=rc)
+        a = {"sid": "aaaa1111", "pane": "agent-1:claude", "line": "From the boss, x"}
+        for calls, typed in (([ok("❯ "), ok(), ok(), ok("❯ ")], True), ([ok("❯ "), ok(), ok(), ok(rc=1)], False),
+                             ([ok("❯ "), ok(rc=1), ok(), ok("❯ ")], False), ([ok("❯ "), ok(), ok(), ok("❯ From the boss, x")], False),
+                             ([ok("❯ my draft")], False), ([ok(rc=1)], False)):
+            with mock.patch.object(ph, "tmux", side_effect=calls), mock.patch.object(ph.time, "sleep"):
+                out = ph.main(a)
+            self.assertEqual((out["typed"], bool(out["why"])), (typed, not typed))
+
+    def test_the_users_words_stay_whole_and_in_order(self):
+        ph = self.past_hold()
+        say = lambda t, text, **k: {"type": "user", "timestamp": f"2026-01-02T00:00:0{t}Z", "message": {"content": text}, **k}
+        put = lambda t, text: {"type": "queue-operation", "operation": "enqueue", "timestamp": f"2026-01-02T00:00:0{t}Z", "content": text}
+        long = "x" * 900 + " but not on Friday"
+        rows = [put(1, "stop"), say(2, "stop"), say(3, "go on"), say(4, "stop"), say(5, "<b>bold</b> ask"), say(6, long), say(7, "auto", promptSource="system")]
+        path = os.path.join(self.tmp, "u.jsonl")
+        open(path, "w").write("\n".join(map(json.dumps, rows)))
+        self.assertEqual([m["text"] for m in ph.user_words(path, 1767312000)], ["stop", "go on", "stop", "<b>bold</b> ask", long])
+
+    def test_the_input_box_and_the_users_words(self):
+        ph = self.past_hold()
         self.assertEqual(ph.in_box("x\n\x1b[38;5;248m❯\xa0\x1b[39m\n"), "")
         self.assertEqual(ph.in_box("❯ \x1b[2ma suggestion\x1b[0m"), "")
         self.assertEqual(ph.in_box("❯\xa0half a dra"), "half a dra")
