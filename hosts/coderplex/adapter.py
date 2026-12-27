@@ -2,10 +2,15 @@
 A message to a session queues until its agent is idle and wakes a stopped one; a worker's envelope comes back to the
 boss as a message, which arrives as a new prompt in the boss's pane. No screen read.
 
-Config (hosts.coderplex): target (local | remote, where new sessions go; messages reach the same daemon only), agent.
+Config (hosts.coderplex): target (local | remote, where new sessions go; messages reach the same daemon only), agent, ssh (how a
+laptop's boss reaches the Coder workspace's daemon, off when unset), past_hold (true: the user lets the boss reach a worker the user wrote to).
 Inside a Coder workspace there is one daemon and coderplex-ctl refuses any --target: the adapter omits it there.
 """
+import json
+import os
+import shlex
 import subprocess
+import sys
 from datetime import datetime
 
 import bosskit
@@ -105,10 +110,43 @@ class Host(bosshost.Host):
                 raise bosshost.Unsupported(f"{e} (session {sid} was created; file it with: boss-host move {sid} {folder})")
         return sid
 
+    def _on(self, sid, *argv, text=None):
+        """Run *argv* on the machine whose daemon has session *sid*: messages never cross daemons, so one in the Coder
+        workspace is reached over config `ssh` (for example "coder ssh my-workspace --"). *text* goes to stdin."""
+        if self.cfg.get("ssh") and not self.in_workspace():
+            s = next((s for s in self._ls() if s.get("id", "").startswith(sid[:8])), {})
+            if s.get("target") == "remote":
+                argv = [*shlex.split(self.cfg["ssh"]), f"bash -lc {shlex.quote(shlex.join(argv))}"]
+        return subprocess.run(argv, input=text, capture_output=True, text=True, timeout=90)
+
     def send(self, sid, text, terminal=None):
-        """Queue *text* for the session's agent; it arrives as a prompt once the agent is idle. *terminal* is a tab id."""
-        subprocess.run(["coderplex-ctl", "sessions", "send", sid, "--text", text] + (["--tab", terminal.split(":")[0]] if terminal else []),
-                       check=True, capture_output=True)
+        """Queue *text* for the session's agent; it arrives as a prompt once the agent is idle. *terminal* is a tab id.
+        Once the user has written to an agent, coderplex holds its messages, `--now` ones too (daemon 0.668.0). With
+        config `past_hold` (the user's OK, off by default) past_hold.py then types one line that names the held messages,
+        and prints what the user wrote there; otherwise this says that they are not read."""
+        tab = ["--tab", terminal.split(":")[0]] if terminal else []
+        r = self._on(sid, "coderplex-ctl", "sessions", "send", sid, "--file", "-", *tab, text=text)
+        if r.returncode:
+            raise bosshost.Unsupported(f"coderplex: sessions send failed: {(r.stderr or r.stdout).strip()[:200]}")
+        d = _json(self._on(sid, "coderplex-ctl", "sessions", "messages", sid, "--json").stdout, {})
+        name = terminal.split(":")[0] if terminal else "agent-1"
+        held = [m for m in (d.get("messages") or [] if isinstance(d, dict) else []) if m.get("status") == "queued"
+                and m.get("waitReason") == "paused" and (m.get("to") or {}).get("session", "").startswith(sid[:8])
+                and (m.get("to") or {}).get("paneKey", name).split(":")[0] == name]
+        if not held:
+            return
+        say = lambda line: print(f"boss-host: {line}", file=sys.stderr)
+        got = {"typed": False, "why": "config hosts.coderplex.past_hold is off", "user": []}
+        if self.cfg.get("past_hold"):
+            files = " ".join((m.get("body") or {}).get("file") or m.get("messageId", "") for m in held)
+            line = f"From the boss, not the user: read these messages, oldest first; where two differ the newest counts, and the user's own words here count above them: {files}"
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "past_hold.py")) as f:
+                r = self._on(sid, "python3", "-I", "-", json.dumps({"sid": held[0]["to"]["session"], "pane": held[0]["to"]["paneKey"], "line": line}), text=f.read())
+            got = _json(r.stdout, None) or {"typed": False, "why": (r.stderr or r.stdout).strip()[-200:], "user": []}
+        for m in got["user"]:
+            say(f"THE USER WROTE to {sid} at {m['at']}: {m['text']}")
+        say(f"{sid} was held; typed one line telling it to read {len(held)} message(s)" if got["typed"]
+            else f"NOT READ YET: {sid} holds {len(held)} message(s): {got['why']}")
 
     def rename(self, sid, name):
         self._ok("sessions", "rename", sid, "--name", name)

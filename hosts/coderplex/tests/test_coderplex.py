@@ -1,4 +1,7 @@
 """The coderplex host plugin: sessions as workers, messages as the envelope channel, against a fake `coderplex-ctl`."""
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import sys
@@ -51,9 +54,82 @@ class Coderplex(unittest.TestCase):
         self.assertEqual((state("aaaa1111"), state("bbbb2222"), state("dddd4444")), ("working", "blocked", "idle"))  # review: its turn ended
         self.assertEqual((ws["aaaa1111"]["tags"], ws["aaaa1111"]["worktree"]), (["UI"], "/wt/aaaa1111"))
         self.assertEqual(ws["cccc3333"]["terminals"], [])  # a shell session has no agent
-        self.assertIn("coderplex-ctl sessions send aaaa1111 --text hi there", self.logged())
+        self.assertIn("coderplex-ctl sessions send aaaa1111 --file -", self.logged())
         self.assertNotIn("--ttl", h.archive_cmd("aaaa1111"))
         self.assertIsNone(h.screen("aaaa1111", "agent-1"))
+
+    HELD = json.dumps({"messages": [
+        {"messageId": "m1", "status": "delivered", "to": {"session": "aaaa1111", "paneKey": "agent-1:claude"}},
+        {"messageId": "m2", "status": "queued", "waitReason": "paused", "body": {"file": "/m/m2.md"}, "to": {"session": "aaaa1111", "paneKey": "agent-1:claude"}},
+        {"messageId": "m3", "status": "queued", "waitReason": "paused", "body": {"file": "/m/m3.md"}, "to": {"session": "aaaa1111", "paneKey": "agent-2:claude"}},
+        {"messageId": "m4", "status": "queued", "waitReason": "busy", "body": {"file": "/m/m4.md"}, "to": {"session": "aaaa1111", "paneKey": "agent-1:claude"}}]})
+
+    def said(self, h):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            h.send("aaaa1111", "hi")
+        return err.getvalue()
+
+    def test_a_paused_inbox_is_reported_as_not_read(self):
+        said = self.said(self.ctl({"sessions messages": self.HELD}))
+        self.assertIn("NOT READ YET", said)
+        self.assertIn("1 message(s)", said)  # not another tab's, nor one that only waits for its turn
+
+    def test_past_a_hold_only_with_the_users_ok(self):
+        h = self.ctl({"sessions messages": self.HELD})
+        h.cfg = {"past_hold": True}
+        real, seen = h._on, []
+
+        def on(sid, *argv, text=None):
+            if argv[0] != "python3":
+                return real(sid, *argv, text=text)
+            seen.append(json.loads(argv[-1]))
+            return mock.Mock(stdout=json.dumps({"typed": True, "why": "", "user": [{"at": "T", "text": "use opus"}]}), stderr="")
+        with mock.patch.object(h, "_on", on):
+            said = self.said(h)
+        self.assertIn("THE USER WROTE to aaaa1111 at T: use opus", said)
+        self.assertNotIn("NOT READ YET", said)
+        self.assertEqual(seen[0]["pane"], "agent-1:claude")
+        self.assertIn("/m/m2.md", seen[0]["line"])
+        self.assertNotIn("/m/m3.md", seen[0]["line"])
+
+    def test_the_input_box_and_the_users_words(self):
+        spec = importlib.util.spec_from_file_location("past_hold", os.path.join(os.path.dirname(HERE), "past_hold.py"))
+        ph = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ph)
+        self.assertEqual(ph.in_box("x\n\x1b[38;5;248m❯\xa0\x1b[39m\n"), "")
+        self.assertEqual(ph.in_box("❯ \x1b[2ma suggestion\x1b[0m"), "")
+        self.assertEqual(ph.in_box("❯\xa0half a dra"), "half a dra")
+        self.assertEqual(ph.in_box("Allow?\n ❯ 1. Yes\n   2. No"), "1. Yes")
+        self.assertIsNone(ph.in_box("no box here"))
+        rows = [{"type": "user", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": "too old"}},
+                {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-01-02T00:00:01Z", "content": "use opus"},
+                {"type": "user", "timestamp": "2026-01-02T00:00:02Z", "message": {"content": "use opus"}},
+                {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-01-02T00:00:03Z", "content": "<task-notification>"},
+                {"type": "user", "timestamp": "2026-01-02T00:00:04Z", "isMeta": True, "message": {"content": "system"}},
+                {"type": "user", "timestamp": "2026-01-02T00:00:05Z", "message": {"content": "[coderplex msg m1 from b57d]"}}]
+        path = os.path.join(self.tmp, "t.jsonl")
+        open(path, "w").write("\n".join(map(json.dumps, rows)))
+        self.assertEqual([m["text"] for m in ph.user_words(path, 1767312000)], ["use opus"])
+
+    def test_an_idle_or_busy_worker_says_nothing(self):
+        self.assertEqual(self.said(self.ctl({"sessions messages": json.dumps({"messages": []})})), "")
+
+    def test_a_session_in_the_workspace_is_reached_over_ssh(self):
+        h = self.ctl({"sessions ls": json.dumps({"sessions": [{"id": "aaaa1111", "target": "remote"}, {"id": "bbbb2222", "target": "local"}]})})
+        fake_cli(self.tmp, "coder", {})
+        h.cfg = {"ssh": "coder ssh ws --"}
+        h.send("aaaa1111", "it's $HOME; hi")
+        h.send("bbbb2222", "hi")
+        log = self.logged()
+        self.assertIn("coder ssh ws -- bash -lc 'coderplex-ctl sessions send aaaa1111 --file -'", log)
+        self.assertIn("coderplex-ctl sessions send bbbb2222 --file -", log)
+        self.assertFalse([c for c in log if "$HOME" in c])  # the text goes to stdin, never through a shell
+
+    def test_a_failed_send_raises(self):
+        h = self.ctl({}, fails=("sessions send",))
+        with self.assertRaises(bosshost.Unsupported):
+            h.send("aaaa1111", "hi")
 
     def test_create_goes_to_the_local_target_and_files_the_folder(self):
         h = self.ctl({"sessions create": json.dumps({"created": {"id": "f00d0001"}})})
