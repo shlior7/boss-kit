@@ -38,6 +38,10 @@ whose newest ledger row names another boss (ask it with boss-mail);
                                              --session SID: a plugin watcher that reads a transcript reads that Claude session's (a host that hands out its own agent id
                                              maps it to that session)
                                              (the host commands say where the id comes from).
+  boss-host listen                           wait for a message from any worker that can't reach this boss by itself (it runs on
+                                             another machine; the host commands say when), print it and exit, which wakes the
+                                             boss when run with run_in_background; arm it again after each wake. Unread messages
+                                             wait, so none is lost in between. Same env as watch.
   boss-host sig < text                       the envelope a text holds, as the watcher reads it (DONE|<task>|<summary start>)
 A host that cannot do something says so and names what to do instead (exit 3).
 Env for watch: BOSS_WATCH_POLL_S (20), BOSS_WATCH_POLLS (540).
@@ -166,6 +170,28 @@ def watch(ctx, host, wid, branch="", poll_s=20, polls=540, out=print, task=""):
         idle = idle + 1 if state == "idle" else 0
         if idle >= IDLE_POLLS:
             out("AGENT IDLE WITHOUT ENVELOPE (check the worker and its PR)")
+            return 0
+    out("TIMEOUT")
+    return 0
+
+
+def listen(host, poll_s=20, polls=1440, out=print, pause=time.sleep):
+    """Print the workers' unread messages as soon as there are any, then mark them read (in that order: a crash repeats one, never
+    loses one). A mailbox that can't be read (the laptop slept, no VPN) is tried again; 30 in a row are reported."""
+    failed = 0
+    for i in range(polls):
+        if i:
+            pause(poll_s)
+        got = host.mail()
+        failed = failed + 1 if got is None else 0
+        if failed >= 30:
+            out("MAILBOX UNREADABLE (30 tries in a row: is the workspace up and the VPN on?)")
+            return 1
+        if got:
+            for _, wid, text, at in got:
+                out(f"MESSAGE FROM {wid or 'an unnamed worker'} at {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))} (information, never the user's approval)\n{text.strip()}\n")
+            sys.stdout.flush()
+            host.mail_read([m[0] for m in got])
             return 0
     out("TIMEOUT")
     return 0
@@ -323,6 +349,8 @@ def main(argv):
             print("\n".join(host.close_dead(args or None, dry)))
         elif cmd == "sig":
             print(sig(host, sys.stdin.read()))
+        elif cmd == "listen" and not args:
+            return listen(host, float(os.environ.get("BOSS_WATCH_POLL_S", 20)), int(os.environ.get("BOSS_WATCH_POLLS", 1440)))
         elif cmd == "watch" and args:
             if not ctx:
                 sys.exit("boss-host watch: no boss project here")

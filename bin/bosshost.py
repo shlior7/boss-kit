@@ -254,6 +254,13 @@ class Host:
         """The worker's screen text, or None when the host cannot read it."""
         return None
 
+    def mail(self):
+        """Unread messages of workers that cannot reach this boss by themselves: [(name, worker id, text, sent at)]."""
+        self._no("a mailbox", "workers' messages arrive by themselves, or through watch")
+
+    def mail_read(self, names):
+        """Mark those messages read."""
+
     def messages(self, boss, wid):
         """[(message id, text, sent at in seconds)] from the worker to the boss, or None when the host has no messages."""
         return None
