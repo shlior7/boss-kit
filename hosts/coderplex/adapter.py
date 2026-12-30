@@ -3,11 +3,12 @@ A message to a session queues until its agent is idle and wakes a stopped one; a
 boss as a message, which arrives as a new prompt in the boss's pane. No screen read.
 
 Config (hosts.coderplex): target (local | remote, where new sessions go; messages reach the same daemon only), agent, ssh (how a
-laptop's boss reaches the Coder workspace's daemon, off when unset), past_hold (true: the user lets the boss reach a worker the user wrote to).
+laptop's boss reaches the Coder workspace's daemon, both ways, off when unset), past_hold (true: the user lets the boss reach a worker the user wrote to).
 Inside a Coder workspace there is one daemon and coderplex-ctl refuses any --target: the adapter omits it there.
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -16,6 +17,28 @@ from datetime import datetime
 import bosskit
 import bosshost
 from bosshost import _json, run
+
+
+# Runs on the machine the workers are on: prints a boss's mailbox as JSON, or moves the named files to read/. A file younger
+# than 2 s may still be being written: the next look takes it.
+MAILBOX = """
+import json, os, sys, time
+box = os.path.expanduser("~/.boss/outbox/" + sys.argv[1])
+os.makedirs(box + "/read", exist_ok=True)
+if sys.argv[2] == "done":
+    for n in sys.argv[3:]:
+        if os.path.exists(box + "/" + os.path.basename(n)):
+            os.replace(box + "/" + os.path.basename(n), box + "/read/" + os.path.basename(n))
+    print("[]")
+else:
+    out = []
+    for d in [box] + ([box + "/read"] if sys.argv[2] == "all" else []):
+        for n in sorted(os.listdir(d)):
+            at = os.path.getmtime(d + "/" + n)
+            if n.endswith(".md") and time.time() - at > 2:
+                out.append([n, open(d + "/" + n, encoding="utf-8", errors="replace").read(), at])
+    print(json.dumps(out))
+"""
 
 
 class Host(bosshost.Host):
@@ -93,6 +116,8 @@ class Host(bosshost.Host):
         return {"id": s["id"], "worktree": (self._show(s["id"]) or {}).get("worktree") or ""} if s else None
 
     def create(self, repo, branch, prompt, model="", effort="", name="", folder=""):
+        if self._box() and self.host_id() == "remote" and self._ssh():
+            prompt = prompt.rstrip() + self._reply_note()
         argv = ["coderplex-ctl", "sessions", "create", *self.target_args(), "--repo", repo.rsplit("/", 1)[-1],
                 "--branch", branch, "--agent", self.cfg.get("agent") or "claude", "--prompt", prompt, "--json"]
         argv += ["--model", model] if model else []
@@ -110,14 +135,49 @@ class Host(bosshost.Host):
                 raise bosshost.Unsupported(f"{e} (session {sid} was created; file it with: boss-host move {sid} {folder})")
         return sid
 
+    def _far(self, sid):
+        """Is session *sid* on the Coder workspace's daemon, reached over config `ssh` (for example "coder ssh my-workspace --")?"""
+        return self._ssh() and next((s for s in self._ls() if s.get("id", "").startswith(sid[:8])), {}).get("target") == "remote"
+
+    def _ssh(self):
+        return bool(self.cfg.get("ssh")) and not self.in_workspace()
+
+    def _over_ssh(self, *argv):
+        return [*shlex.split(self.cfg["ssh"]), f"bash -lc {shlex.quote(shlex.join(argv))}"]
+
     def _on(self, sid, *argv, text=None):
-        """Run *argv* on the machine whose daemon has session *sid*: messages never cross daemons, so one in the Coder
-        workspace is reached over config `ssh` (for example "coder ssh my-workspace --"). *text* goes to stdin."""
-        if self.cfg.get("ssh") and not self.in_workspace():
-            s = next((s for s in self._ls() if s.get("id", "").startswith(sid[:8])), {})
-            if s.get("target") == "remote":
-                argv = [*shlex.split(self.cfg["ssh"]), f"bash -lc {shlex.quote(shlex.join(argv))}"]
-        return subprocess.run(argv, input=text, capture_output=True, text=True, timeout=90)
+        """Run *argv* on the machine whose daemon has session *sid*: messages never cross daemons. *text* goes to stdin."""
+        return subprocess.run(self._over_ssh(*argv) if self._far(sid) else argv, input=text, capture_output=True, text=True, timeout=90)
+
+    # ---- the mailbox: how a worker on the workspace reaches a boss on the laptop, whose daemon it cannot see ----
+    def _box(self):
+        """This boss's mailbox name: its session id, safe in a path and a shell line."""
+        return re.sub(r"[^A-Za-z0-9_-]", "", self.self_id())
+
+    def _reply_note(self):
+        """What a far worker is told: `coderplex-ctl sessions send` cannot reach this boss, this can."""
+        box = f"~/.boss/outbox/{self._box()}"
+        return ("\n\n---\nTo write to the boss (questions, results, anything the user told you): it runs on another machine, so "
+                "coderplex-ctl and SendMessage can't reach it. Save the message as a file, it arrives within a minute:\n"
+                f"mkdir -p {box} && cat > {box}/$(date +%s%N)-$CODERPLEX_SESSION_ID.md <<'TO_BOSS'\n<your message>\nTO_BOSS\n")
+
+    def _mailbox(self, box, *args):
+        """[(file name, worker id, text, sent at)], or None when the workspace did not answer."""
+        try:
+            r = subprocess.run(self._over_ssh("python3", "-I", "-", box, *args), input=MAILBOX, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        d = _json(r.stdout, None) if not r.returncode else None
+        return [(n, n[:-3].rpartition("-")[2], text, at) for n, text, at in d] if isinstance(d, list) else None
+
+    def mail(self):
+        """The unread messages of far workers, oldest first; None when they could not be read."""
+        if not self._ssh():
+            self._no("a mailbox", "it is for a laptop's boss with hosts.coderplex.ssh set; here workers' messages arrive by themselves")
+        return self._mailbox(self._box(), "new")
+
+    def mail_read(self, names):
+        self._mailbox(self._box(), "done", *names)
 
     def send(self, sid, text, terminal=None):
         """Queue *text* for the session's agent; it arrives as a prompt once the agent is idle. *terminal* is a tab id.
@@ -125,6 +185,8 @@ class Host(bosshost.Host):
         config `past_hold` (the user's OK, off by default) past_hold.py then types one line that names the held messages,
         and prints what the user wrote there; otherwise this says that they are not read."""
         tab = ["--tab", terminal.split(":")[0]] if terminal else []
+        if self._box() and self._far(sid):
+            text = text.rstrip() + self._reply_note()
         r = self._on(sid, "coderplex-ctl", "sessions", "send", sid, "--file", "-", *tab, text=text)
         if r.returncode:
             raise bosshost.Unsupported(f"coderplex: sessions send failed: {(r.stderr or r.stdout).strip()[:200]}")
@@ -188,7 +250,9 @@ class Host(bosshost.Host):
         return b if isinstance(b, str) else b.get("text") or bosskit._read(b.get("file") or "")
 
     def messages(self, boss, sid):
-        return [(m.get("messageId"), self._body(m), (m.get("createdAt") or 0) / 1000) for m in self._messages(boss) if self._between(m, sid, boss)]
+        far = self._mailbox(re.sub(r"[^A-Za-z0-9_-]", "", boss), "all") or [] if self._ssh() else []
+        return [(m.get("messageId"), self._body(m), (m.get("createdAt") or 0) / 1000) for m in self._messages(boss) if self._between(m, sid, boss)] + \
+               [(n, text, at) for n, wid, text, at in far if wid and wid[:8] == sid[:8]]
 
     def dispatched_at(self, boss, sid):
         """The boss's last message to the session, else the session's creation."""
